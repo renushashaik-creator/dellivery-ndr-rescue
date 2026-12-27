@@ -698,6 +698,8 @@ def configure_sandbox():
 
 
 if __name__ == "__main__":
+    import provider_probe
+    provider_probe.run()
     configure_sandbox()
     init()
     threading.Thread(target=maintenance, daemon=True).start()
