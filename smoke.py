@@ -26,6 +26,21 @@ with tempfile.TemporaryDirectory() as folder:
             raise RuntimeError("Pilot failed to start")
         with urllib.request.urlopen(base + "/api/metrics") as r:
             assert json.load(r)["shipments"] == 0
+        with urllib.request.urlopen(base + "/healthz") as r:
+            assert json.load(r)["status"] == "ok"
+        # Exercise the separate transcript and audit surfaces through HTTP.
+        import app
+        app.DB = env["DB_PATH"]
+        case, _ = app.start({"ndr_id": "smoke-ndr", "awb": "smoke-awb",
+                             "reason_code": "ADDRESS_ISSUE"}, "smoke-tenant")
+        sample = "My name is Example Person, 12 Rose Lane, 9876543210"
+        app.event(case["id"], "customer", sample)
+        with urllib.request.urlopen(base + "/api/chat/" + case["id"]) as r:
+            assert json.load(r)["messages"][-1]["text"] == sample
+        with urllib.request.urlopen(base + "/api/conversations/" + case["id"]) as r:
+            desk = json.load(r)
+            assert desk["messages"][-1]["text"] == sample
+            assert sample not in json.dumps(desk["events"])
         req = urllib.request.Request(base + "/api/eval/conversations", data=b"{}",
                                      headers={"Content-Type": "application/json"})
         try:

@@ -54,6 +54,8 @@ def init():
         CREATE UNIQUE INDEX IF NOT EXISTS session_ndr ON sessions(tenant,ndr);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session TEXT,
           kind TEXT, text TEXT, at REAL);
+        CREATE TABLE IF NOT EXISTS transcript(event_id INTEGER PRIMARY KEY, session TEXT,
+          kind TEXT, text TEXT, at REAL);
         CREATE TABLE IF NOT EXISTS opted(tenant TEXT, awb TEXT, PRIMARY KEY(tenant,awb));
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, session TEXT, phone TEXT,
           text TEXT, due REAL, attempts INTEGER DEFAULT 0);
@@ -63,13 +65,48 @@ def init():
         CREATE TABLE IF NOT EXISTS tms_events(session TEXT, fingerprint TEXT,
           PRIMARY KEY(session,fingerprint));
         """)
+        if c.execute("PRAGMA user_version").fetchone()[0] < 1:
+            # Preserve the existing conversation display before minimizing audit entries.
+            for row in c.execute("SELECT * FROM events").fetchall():
+                if row["kind"] in CHAT_KINDS:
+                    c.execute("INSERT OR IGNORE INTO transcript VALUES(?,?,?,?,?)",
+                              (row["id"], row["session"], row["kind"], row["text"], row["at"]))
+                kind = tms_kind(row["kind"][4:]) if row["kind"].startswith("tms_") else row["kind"]
+                c.execute("UPDATE events SET kind=?,text=? WHERE id=?",
+                          (kind, audit_label(kind, row["text"]), row["id"]))
+            c.execute("PRAGMA user_version=1")
 
 
-def masked(s):
-    s = re.sub(r"\b(?:\+?91[- ]?)?\d{10}\b", "[phone]", str(s))
-    if re.search(r"\b[1-9]\d{5}\b|\b(flat|house|address|apartment|landmark)\b|पता|முகவரி", s, re.I):
-        return "[address details shared]"
-    return s[:2000]
+CHAT_KINDS = {"agent", "customer", "operator"}
+ACTIONS = {"reattempt", "address_update", "prepaid", "rto", "opt_out"}
+REASONS = {"CUSTOMER_NOT_REACHABLE", "ADDRESS_ISSUE", "CUSTOMER_REFUSED",
+           "COD_NOT_READY", "FUTURE_DELIVERY_REQUESTED"}
+AUDIT_LABELS = {
+    "agent": "Agent message sent", "customer": "Customer message received",
+    "operator": "Operator message sent", "contacted": "Chat contact recorded",
+    "handoff": "Case handed to operations", "resumed": "Conversation resumed",
+    "closed": "Case closed", "channel_accepted": "Invitation accepted by provider",
+    "voice_attempt": "Outbound call requested", "voice_accepted": "Call accepted by provider",
+    "voice_uncertain": "Call requires operator review",
+}
+
+
+def audit_label(kind, text=""):
+    """Audit entries contain fixed labels and known enums, never free text."""
+    if kind == "ndr_received":
+        return text if text in REASONS else "NDR received"
+    if kind in {"write_pending", "write_deferred", "tms_written", "operator_resolved"}:
+        return text if text in ACTIONS else "Shipment action recorded"
+    if kind.startswith("tms_"):
+        return "TMS timeline event"
+    return AUDIT_LABELS.get(kind, "Event recorded")
+
+
+def tms_kind(value):
+    known = {"DELIVERY_FAILED", "ADDRESS_UPDATED", "PAYMENT_LINK_SENT", "RTO_CONFIRMED",
+             "REATTEMPT_SCHEDULED", "CUSTOMER_OPTED_OUT", "DELIVERED"}
+    name = str(value).upper()
+    return "tms_" + (name.lower() if name in known else "other")
 
 
 def tenant(key):
@@ -103,8 +140,11 @@ def suppressed(s):
 
 def event(sid, kind, text=""):
     with db() as c:
-        c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
-                  (sid, kind, masked(text), time.time()))
+        at = time.time()
+        row = c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
+                        (sid, kind, audit_label(kind, text), at))
+        if kind in CHAT_KINDS:
+            c.execute("INSERT INTO transcript VALUES(?,?,?,?,?)", (row.lastrowid, sid, kind, text, at))
 
 def contact(sid, source):
     with LOCK:
@@ -438,9 +478,9 @@ def sync_one(sid):
                 fingerprint = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 inserted = c.execute("INSERT OR IGNORE INTO tms_events VALUES(?,?)", (sid, fingerprint)).rowcount
                 if inserted:
+                    kind = tms_kind(item.get("event"))
                     c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
-                              (sid, "tms_" + str(item.get("event", "event")).lower(),
-                               masked(item.get("detail", "")), timestamp(item.get("at")) or now))
+                              (sid, kind, audit_label(kind), timestamp(item.get("at")) or now))
         current = load(sid)
         if outcomes.terminal(shipment.get("status")) and current["status"] in ("open", "needs_ops", "human"):
             current["status"] = "closed"
@@ -529,6 +569,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/healthz":
+            with db() as c:
+                c.execute("SELECT 1 FROM sessions LIMIT 1").fetchone()
+            return self.send(200, {"status": "ok"})
         if path == "/":
             return self.send(200, (ROOT / "static/index.html").read_bytes(), "text/html; charset=utf-8")
         if re.fullmatch(r"/chat/[a-f0-9]{32}", path):
@@ -543,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
                 s = load(m[1])
                 with db() as c:
                     messages = [dict(r) for r in c.execute(
-                        "SELECT kind,text,at FROM events WHERE session=? AND kind IN ('agent','customer','operator') ORDER BY id", (m[1],))]
+                        "SELECT kind,text,at FROM transcript WHERE session=? ORDER BY event_id", (m[1],))]
                 return self.send(200, {"status": s["status"], "messages": messages})
             except ValueError:
                 return self.send(404, {"error": "Not found"})
@@ -561,7 +605,8 @@ class Handler(BaseHTTPRequestHandler):
                 s = load(m[1])
                 with db() as c:
                     events = [dict(r) for r in c.execute("SELECT kind,text,at FROM events WHERE session=? ORDER BY at,id", (m[1],))]
-                return self.send(200, {"shipment": {k:s.get(k) for k in ("id","awb","brand","reason","status","outcome")}, "events": events})
+                    messages = [dict(r) for r in c.execute("SELECT kind,text,at FROM transcript WHERE session=? ORDER BY event_id", (m[1],))]
+                return self.send(200, {"shipment": {k:s.get(k) for k in ("id","awb","brand","reason","status","outcome")}, "events": events, "messages": messages})
             except ValueError:
                 return self.send(404, {"error": "Not found"})
         return self.send(404, {"error": "Not found"})

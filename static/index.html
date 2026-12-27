@@ -11,6 +11,7 @@
 <div class="filters"><input id="search" placeholder="Search AWB or brand"><select id="status"><option value="">All statuses</option><option>open</option><option>resolved</option><option>human</option><option>needs_ops</option><option>closed</option><option>opted_out</option></select></div>
 <div class="scroll"><table><thead><tr><th>Shipment</th><th>Reason</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <section class="panel"><h2 id="title">Conversation</h2><div id="detail" class="muted">Select a shipment to view its timeline.</div>
+<div class="actions"><button id="conversationView">Conversation</button><button id="timelineView">Audit timeline</button></div>
 <div class="chat" id="chat"><div class="empty">No conversation selected</div></div>
 <div class="actions"><button id="take">Take over</button><button id="release">Return to agent</button><a id="chatLink" target="_blank" rel="noopener">Open customer chat</a></div>
 <div class="compose"><input id="input" placeholder="Customer message (pilot)"><button class="primary" id="send">Send</button></div>
@@ -22,7 +23,7 @@
 <div class="compose"><button class="primary" id="resolve">Confirm and write to TMS</button></div></details>
 </section></div></main>
 <script>
-const el=id=>document.getElementById(id);let items=[],selected=null;
+const el=id=>document.getElementById(id);let items=[],selected=null,view='conversation';
 async function api(path,body){let r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
 function node(tag,txt,cls){let n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n}
 function render(){let q=el('search').value.toLowerCase(),s=el('status').value;let rows=el('rows');rows.replaceChildren();
@@ -31,7 +32,8 @@ if(!rows.children.length){let tr=node('tr','');tr.append(node('td','No matching 
 let fmt=v=>v==null?'—':v+'%';let min=v=>v==null?'—':v+' min';
 el('metrics').replaceChildren(...[['Contacted',m.contacted??0],['Resolved',m.resolved??0],['Delivered rescue',fmt(m.rescued_pct)],['Median resolve',min(m.median_resolve_min)],['RTO rate',fmt(m.rto_rate_pct)],['Re-attempt success',fmt(m.reattempt_success_pct)],['Rescue candidates',m.rescue_candidates??0],['Contact latency',min(m.median_contact_latency_min)]].map(([k,v])=>{let c=node('div','','card');c.append(node('small',k),node('strong',v));return c}));
 }
-async function detail(){if(!selected)return;let d=await api('/api/conversations/'+selected);el('chatLink').href='/chat/'+d.shipment.id;el('title').textContent=d.shipment.awb;el('detail').textContent=d.shipment.brand+' · '+d.shipment.status+' · '+(d.shipment.outcome||'awaiting outcome');let chat=el('chat'),bottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<30;chat.replaceChildren(...d.events.map(e=>{let b=node('div','', 'bubble '+e.kind);b.append(node('small',e.kind+' · '+new Date(e.at*1000).toLocaleTimeString()),node('div',e.text));return b}));if(bottom)chat.scrollTop=chat.scrollHeight}
+async function detail(){if(!selected)return;let d=await api('/api/conversations/'+selected);el('chatLink').href='/chat/'+d.shipment.id;el('title').textContent=d.shipment.awb;el('detail').textContent=d.shipment.brand+' · '+d.shipment.status+' · '+(d.shipment.outcome||'awaiting outcome');let chat=el('chat'),bottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<30;chat.replaceChildren(...(view==='conversation'?d.messages:d.events).map(e=>{let b=node('div','', 'bubble '+e.kind);b.append(node('small',e.kind+' · '+new Date(e.at*1000).toLocaleTimeString()),node('div',e.text));return b}));if(bottom)chat.scrollTop=chat.scrollHeight}
+el('conversationView').onclick=()=>{view='conversation';detail()};el('timelineView').onclick=()=>{view='timeline';detail()};
 let m={};
 async function refresh(){try{let data=await api('/api/shipments');items=data.shipments;m=data.metrics;el('cost').textContent=m.estimated_cost_per_realized_rescue_inr==null?'Estimated cost per delivered rescue —':('Estimated cost per delivered rescue ₹'+m.estimated_cost_per_realized_rescue_inr.toFixed(2));el('coverage').textContent='Terminal TMS outcomes observed: '+m.terminal_observed+' / '+m.shipments+'. Rates use observed outcomes; pending shipments are excluded from RTO and re-attempt success.';render();await detail()}catch(e){el('error').textContent=e.message}}
 async function act(op,input){if(!selected)return;try{let text=input?el(input).value:'';if(input&&!text.trim())return;await api('/api/conversations/'+selected+'/'+op,{text});if(input)el(input).value='';el('error').textContent='';await refresh()}catch(e){el('error').textContent=e.message}}

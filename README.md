@@ -18,6 +18,8 @@ Run `docker compose up --build -d` with `TMS_API_KEY` set in the environment. Se
 
 The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. A hosted deployment requires a hosting account and a persistent volume. No hosted deployment is provisioned by this repository.
 
+See [deployment](docs/deployment.md) for the health check, persistent storage and evaluator setup.
+
 | Variable | Purpose |
 | --- | --- |
 | `TMS_API_KEY` | Tenant key for background polling and recovery |
@@ -66,6 +68,8 @@ The harness also compares address fields and re-attempt dates and slots. The sup
 Run `RUN_LIVE_TMS=1 python -m unittest discover -s tests -p test_live_tms.py -v` to create a fresh sandbox tenant and verify all five writes, including a lost response after a successful reschedule. On PowerShell, set `$env:RUN_LIVE_TMS='1'` before running the command. Run `python smoke.py` for the HTTP smoke check.
 
 ## Timeline and measurement
+
+Audit events contain fixed labels and known action or reason codes. Customer, operator and agent messages are kept separately as operational conversation data so the chat and desk can display the conversation. The audit timeline omits free-text details. Existing databases are migrated on startup. Conversation data and pending action payloads remain in the pilot database and require an appropriate retention policy.
 
 The background sync imports TMS timeline entries and deduplicates them. Writes trigger an immediate sync; initial imports for the full cohort are staggered to share the 30-request limit. Selecting a case shows local and imported events in time order. A shipment snapshot is refreshed periodically.
 
