@@ -8,6 +8,7 @@ flowchart LR
   Poll --> Agent[Conversation orchestrator]
   Agent <--> Chat[WhatsApp-style web chat]
   Agent -->|optional invitation| Bridge[Messaging bridge]
+  Agent -->|optional opted-in template invitation| WhatsApp[Twilio WhatsApp]
   Agent -->|confirmed action and idempotency key| TMS
   TMS -->|shipment snapshots and timeline| Sync[Sync worker]
   Agent --> DB[(SQLite)]
@@ -43,7 +44,8 @@ The chat outbox retries invitations with a stable delivery ID. Voice calls are a
 
 - Polling tolerates dropped webhooks. The first 2,000-event import and timeline synchronization are paced to fit the TMS limit.
 - A single Python process and SQLite keep the pilot simple. Multiple replicas require shared persistence and coordinated rate limits.
-- The web chat is the primary channel. A real messaging bridge is needed to deliver links to customer devices.
+- The web chat is the primary channel. An optional Twilio WhatsApp template or messaging bridge can deliver links to opted-in customers. Replies take place in the web chat.
+- The Free Render deployment uses ephemeral storage and can spin down. The database and pending intents can be lost on restart. Use persistent storage for a durable pilot.
 - Scheduled actions are rescue candidates. Delivered rescues and RTO rates use observed TMS statuses. Missing terminal outcomes remain unknown.
 - Audit events omit free text. The separate transcript and pending payloads contain operational data and need a retention policy.
-- Voice and model integrations are optional. Provider protocol simulations run in tests. Live provider verification requires the corresponding accounts.
+- Voice, WhatsApp and model integrations are optional. Provider protocol simulations run in tests. Live provider requests are paused after OpenAI credit exhaustion and Twilio authentication failure.

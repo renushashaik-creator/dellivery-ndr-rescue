@@ -2,9 +2,17 @@
 
 A single-process Python pilot for delivery recovery. It polls the TMS, opens a multilingual web chat, confirms proposed actions, and records the TMS result and timeline in an operations console.
 
+**Live pilot** [Dellivery NDR Rescue](https://dellivery-ndr-rescue-1trh.onrender.com) · **Source** [Public GitHub repository](https://github.com/renushashaik-creator/dellivery-ndr-rescue)
+
+## Evaluator access
+
+Open the live pilot to view the ops console. The pilot has no login screen or test account. Select a shipment and use **Open customer chat** to try the conversation, or select **Take over** to try the operator flow. Use sandbox data only. The Free Render instance may take about 50 seconds to wake and can lose local SQLite data on restart.
+
 See [architecture](ARCHITECTURE.md), [discovery](docs/discovery.md), [deployment](docs/deployment.md) and the [AI usage log](docs/ai-usage.md).
 
 See [contributing](CONTRIBUTING.md) for branch conventions and integration checks.
+
+See [submission details](docs/submission.md) for evaluator access and the three-line project description.
 
 For focused brand, integration and conversation checks, see [module verification](docs/module-verification.md) or run `python verify_modules.py`.
 
@@ -24,9 +32,9 @@ The pilot has no login screen. The local demo requires no test username or passw
 | Bonus pincode and Hindi/Tamil scripts | Verified on the hosted pilot with fresh sandbox shipments |
 | Ops console and timeline | Implemented |
 | Sample evaluation | 300/300 structured outcomes on the development pack |
-| Optional model and voice providers | Protocol simulations passed, live accounts not verified |
-| Twilio WhatsApp invitations | Implemented for opted-in pilot numbers, live account not verified |
-| Hosted deployment | Requires a hosting service with persistent storage |
+| Optional OpenAI fallback | Implemented; paused after API credit exhaustion |
+| Twilio voice and WhatsApp invitations | Implemented for opted-in pilot numbers; paused after account authentication failed |
+| Hosted deployment | Live on Render Free with ephemeral storage |
 
 ## Environment example
 
@@ -46,7 +54,7 @@ The poller imports all pages at the TMS rate limit. The first full import can ta
 
 Run `docker compose up --build -d` with `TMS_API_KEY` set in the environment. Set `ENABLE_EVAL=1` for evaluator deployments. Alternatively run `docker build -t dellivery-pilot .` and `docker run --rm -p 8080:8080 -e TMS_API_KEY -e ENABLE_EVAL=1 -v pilot-data:/data dellivery-pilot`. Use one instance with a persistent volume. The image listens on `PORT` and stores SQLite data at `DB_PATH`. This pilot console is intended for a controlled environment. Operator authentication, shared storage and provider delivery receipts are needed before a public production rollout.
 
-The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. A hosted deployment requires a hosting account and a persistent volume. No hosted deployment is provisioned by this repository.
+The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. The included Render blueprint uses Free hosting and ephemeral SQLite storage. A durable rollout requires persistent storage.
 
 See [deployment](docs/deployment.md) for the health check, persistent storage and evaluator setup.
 
