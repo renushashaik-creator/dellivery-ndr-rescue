@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: dellivery-ndr-rescue
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: pilot-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /var/data/pilot.sqlite3
+      - key: ENABLE_EVAL
+        value: "1"
+      - key: TMS_API_KEY
+        sync: false
+      - key: MODEL_FALLBACK
+        value: "0"
+      - key: VOICE_ENABLED
+        value: "0"
