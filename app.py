@@ -666,7 +666,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Service temporarily unavailable"})
 
 
+def configure_sandbox():
+    """Optionally create a disposable tenant for an ephemeral demo deployment."""
+    if os.environ.get("AUTO_CREATE_SANDBOX_TENANT") != "1" or os.environ.get("TMS_API_KEY"):
+        return
+    request = urllib.request.Request(
+        BASE + "/v1/sandbox/tenants",
+        data=json.dumps({"name": "Dellivery hosted pilot"}).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        os.environ["TMS_API_KEY"] = json.load(response)["api_key"]
+
+
 if __name__ == "__main__":
+    configure_sandbox()
     init()
     threading.Thread(target=maintenance, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()

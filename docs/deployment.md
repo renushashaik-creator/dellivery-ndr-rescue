@@ -18,14 +18,14 @@ The repository does not provision a hosting account or provider credentials. A h
 
 ## Render blueprint
 
-The included `render.yaml` defines a Docker web service and a persistent disk. The Starter service and disk incur hosting charges. Review the plan and current pricing in your Render account before creating the service.
+The included `render.yaml` defines a Free Docker web service with an ephemeral SQLite database. Render can spin down the service during inactivity and discard its filesystem on restart or redeploy. The pilot creates a fresh sandbox tenant on startup. Use a paid service with a persistent disk for durable operation.
 
-1. Create a sandbox tenant as described in the README and retain its API key.
-2. In Render, choose **New → Blueprint**, connect the public GitHub repository and select the main branch.
-3. Review the service, disk and estimated charges. Enter the sandbox key for TMS_API_KEY when prompted, then apply the blueprint if you approve the cost.
+1. In Render, choose **New → Blueprint**, connect the public GitHub repository and select the main branch.
+2. Review the Free service configuration and apply the blueprint.
+3. The application creates a disposable sandbox tenant automatically.
 4. Wait for the service to become healthy and copy its HTTPS URL. Set `PUBLIC_BASE_URL` to that origin if using a messaging bridge.
 5. Run python verify_deployment.py https://YOUR-SERVICE.onrender.com locally. Add --live-tms to create a fresh sandbox tenant and verify an evaluation conversation and its TMS write-back.
-6. Open the URL in an incognito window. Keep the service and disk running through the required evaluation period.
+6. Open the URL in an incognito window. Free hosting is subject to Render's usage limits and cold starts.
 
 The blueprint enables the evaluator hooks and leaves optional model and voice calls disabled. It does not create a service until applied in a hosting account.
 
