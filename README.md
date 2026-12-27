@@ -14,6 +14,8 @@ See [contributing](CONTRIBUTING.md) for branch conventions and integration check
 
 See [submission details](docs/submission.md) for evaluator access and the three-line project description.
 
+See the [interview guide](docs/interview-guide.md) to walk through the implementation and its trade-offs.
+
 For focused brand, integration and conversation checks, see [module verification](docs/module-verification.md) or run `python verify_modules.py`.
 
 ## Quick demo
@@ -55,6 +57,8 @@ The poller imports all pages at the TMS rate limit. The first full import can ta
 Run `docker compose up --build -d` with `TMS_API_KEY` set in the environment. Set `ENABLE_EVAL=1` for evaluator deployments. Alternatively run `docker build -t dellivery-pilot .` and `docker run --rm -p 8080:8080 -e TMS_API_KEY -e ENABLE_EVAL=1 -v pilot-data:/data dellivery-pilot`. Use one instance with a persistent volume. The image listens on `PORT` and stores SQLite data at `DB_PATH`. This pilot console is intended for a controlled environment. Operator authentication, shared storage and provider delivery receipts are needed before a public production rollout.
 
 The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. The included Render blueprint uses Free hosting and ephemeral SQLite storage. A durable rollout requires persistent storage.
+
+The Pilot availability workflow checks the public console daily through 31 January 2027. Scheduled checks can be delayed and do not guarantee uptime.
 
 See [deployment](docs/deployment.md) for the health check, persistent storage and evaluator setup.
 
