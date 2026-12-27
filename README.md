@@ -2,6 +2,30 @@
 
 A single-process Python pilot for delivery recovery. It polls the TMS, opens a multilingual web chat, confirms proposed actions, and records the TMS result and timeline in an operations console.
 
+See [architecture](ARCHITECTURE.md), [discovery](docs/discovery.md), [deployment](docs/deployment.md) and the [AI usage log](docs/ai-usage.md).
+
+## Quick demo
+
+With Python 3.12 or newer and internet access, run `python demo.py`. It creates a fresh sandbox tenant and opens a temporary local pilot database. The terminal prints the ops console and a customer chat URL. Press Ctrl+C to stop it. The demo disables outbound voice, messaging and model calls.
+
+The pilot has no login screen. The local demo requires no test username or password. Evaluation requests supply their own TMS sandbox key. Do not use real customer data for a public demo.
+
+## Feature status
+
+| Feature | Status |
+| --- | --- |
+| TMS polling, retries and idempotent writes | Implemented and tested against the sandbox |
+| English, Hinglish, Hindi and Tamil chat | Implemented, with confirmation and human takeover |
+| Address serviceability and opt-out | Implemented and sandbox tested |
+| Ops console and timeline | Implemented |
+| Sample evaluation | 300/300 structured outcomes on the development pack |
+| Optional model and voice providers | Protocol simulations passed, live accounts not verified |
+| Hosted deployment | Requires a hosting service with persistent storage |
+
+## Environment example
+
+Copy [`.env.example`](.env.example) to `.env` for Docker Compose and fill in your sandbox key. Compose reads the file automatically. When running Python directly, set the environment variables in your shell. The application does not load `.env` itself.
+
 ## Run locally
 
 Python 3.12 or newer is sufficient. No third-party packages are required.
