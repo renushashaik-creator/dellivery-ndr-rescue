@@ -23,16 +23,18 @@ class VoiceTests(unittest.TestCase):
         self.tmp.cleanup()
 
     @patch("app.voice.configured", return_value=True)
+    @patch("app.voice.eligible", return_value=True)
     @patch("app.voice.call", side_effect=TimeoutError())
-    def test_uncertain_call_is_not_repeated(self, call, configured):
+    def test_uncertain_call_is_not_repeated(self, call, eligible, configured):
         app.voice_once(self.s["id"])
         app.voice_once(self.s["id"])
         self.assertEqual(call.call_count, 1)
         self.assertTrue(app.load(self.s["id"])["voice_attempted"])
 
     @patch("app.voice.configured", return_value=True)
+    @patch("app.voice.eligible", return_value=True)
     @patch("app.voice.call")
-    def test_optout_prevents_call(self, call, configured):
+    def test_optout_prevents_call(self, call, eligible, configured):
         with app.db() as c:
             c.execute("INSERT INTO opted VALUES(?,?)", (self.s["tenant"], self.s["contact"]))
         app.voice_once(self.s["id"])

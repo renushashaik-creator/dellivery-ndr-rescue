@@ -21,6 +21,15 @@ def configured():
         ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER"))
 
 
+def eligible(phone):
+    from whatsapp import number
+    try:
+        allowed = {number(n.strip()) for n in os.environ.get("VOICE_OPTED_IN_NUMBERS", "").split(",") if n.strip()}
+        return number(phone) in allowed
+    except ValueError:
+        return False
+
+
 def call(phone, lang):
     if not configured():
         raise RuntimeError("Voice is not configured")

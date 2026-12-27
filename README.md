@@ -22,6 +22,7 @@ The pilot has no login screen. The local demo requires no test username or passw
 | Ops console and timeline | Implemented |
 | Sample evaluation | 300/300 structured outcomes on the development pack |
 | Optional model and voice providers | Protocol simulations passed, live accounts not verified |
+| Twilio WhatsApp invitations | Implemented for opted-in pilot numbers, live account not verified |
 | Hosted deployment | Requires a hosting service with persistent storage |
 
 ## Environment example
@@ -45,6 +46,8 @@ Run `docker compose up --build -d` with `TMS_API_KEY` set in the environment. Se
 The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. A hosted deployment requires a hosting account and a persistent volume. No hosted deployment is provisioned by this repository.
 
 See [deployment](docs/deployment.md) for the health check, persistent storage and evaluator setup.
+
+See [provider setup](docs/providers.md) for OpenAI, Twilio voice and WhatsApp configuration and live tests.
 
 | Variable | Purpose |
 | --- | --- |

@@ -5,9 +5,19 @@ from unittest.mock import patch
 
 import model_intent
 import voice
+import whatsapp
 
 
 class LiveProviderTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("RUN_LIVE_WHATSAPP") == "1",
+                         "Set RUN_LIVE_WHATSAPP=1 for a billed WhatsApp invitation")
+    def test_whatsapp_invitation(self):
+        self.assertTrue(whatsapp.configured(), "Configure the Twilio WhatsApp pilot")
+        self.assertTrue(os.environ.get("WHATSAPP_TEST_TO"), "Set a consenting test recipient")
+        sid = whatsapp.send(os.environ["WHATSAPP_TEST_TO"],
+                            os.environ["PUBLIC_BASE_URL"].rstrip("/") + "/")
+        self.assertTrue(sid.startswith("SM"), "Expected a Twilio message SID")
+
     @unittest.skipUnless(os.environ.get("RUN_LIVE_OPENAI") == "1",
                          "Set RUN_LIVE_OPENAI=1 for a billed model request")
     def test_model_classification(self):

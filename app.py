@@ -10,6 +10,7 @@ import uuid
 import urllib.request
 import outcomes
 import voice
+import whatsapp
 import model_intent
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +89,7 @@ AUDIT_LABELS = {
     "closed": "Case closed", "channel_accepted": "Invitation accepted by provider",
     "voice_attempt": "Outbound call requested", "voice_accepted": "Call accepted by provider",
     "voice_uncertain": "Call requires operator review",
+    "channel_uncertain": "WhatsApp invitation requires operator review",
 }
 
 
@@ -117,7 +119,7 @@ def contact_id(e):
     return "contact:" + hashlib.sha256(str(phone).encode()).hexdigest() if phone else e["awb"]
 
 def enqueue(s, phone, text, suffix):
-    bridge = bool(os.environ.get("CHAT_DELIVERY_URL") and os.environ.get("PUBLIC_BASE_URL"))
+    bridge = bool(os.environ.get("CHAT_DELIVERY_URL") and os.environ.get("PUBLIC_BASE_URL")) or whatsapp.configured()
     if not bridge and not voice.configured():
         return
     with db() as c:
@@ -127,6 +129,8 @@ def enqueue(s, phone, text, suffix):
             row = c.execute("SELECT phone FROM channel_contacts WHERE session=?", (s["id"],)).fetchone()
             phone = row["phone"] if row else None
         if not phone:
+            return
+        if whatsapp.configured() and not whatsapp.opted_in(phone):
             return
         if not bridge:
             return
@@ -438,7 +442,7 @@ def deliver():
     """Optional provider bridge. A stable delivery ID permits provider-side deduplication."""
     url = os.environ.get("CHAT_DELIVERY_URL")
     base = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
-    if not url or not base:
+    if not base or not (url or whatsapp.configured()):
         return
     while True:
         with db() as c:
@@ -453,6 +457,21 @@ def deliver():
                     continue
                 body = json.dumps({"delivery_id": job["id"], "phone": job["phone"],
                     "text": job["text"], "chat_url": base + "/chat/" + s["id"]}).encode()
+                if whatsapp.configured():
+                    # Twilio message creation has no application idempotency key.
+                    # Hold the job before sending so a lost response cannot trigger a duplicate.
+                    with db() as c:
+                        c.execute("UPDATE outbox SET due=? WHERE id=?", (time.time() + 315360000, job["id"]))
+                    try:
+                        whatsapp.send(job["phone"], base + "/chat/" + s["id"])
+                    except (OSError, ValueError, RuntimeError, KeyError):
+                        event(s["id"], "channel_uncertain")
+                        continue
+                    with db() as c:
+                        c.execute("DELETE FROM outbox WHERE id=?", (job["id"],))
+                    contact(s["id"], "Chat provider accepted invitation")
+                    event(s["id"], "channel_accepted")
+                    continue
                 req = urllib.request.Request(url, data=body, headers={
                     "Content-Type": "application/json", "Idempotency-Key": job["id"]})
                 try:
@@ -525,7 +544,7 @@ def voice_once(sid):
             return
         with db() as c:
             row = c.execute("SELECT phone FROM channel_contacts WHERE session=?", (sid,)).fetchone()
-        if not row:
+        if not row or not voice.eligible(row["phone"]):
             return
         # A call may succeed even if the response is lost. Never automatically redial.
         s["voice_attempted"] = True
