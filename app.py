@@ -699,9 +699,10 @@ def configure_sandbox():
 
 if __name__ == "__main__":
     import provider_probe
-    provider_probe.run()
     configure_sandbox()
     init()
+    if os.environ.get("PROVIDER_CHECK_ON_START") == "1":
+        threading.Thread(target=provider_probe.run, daemon=True).start()
     threading.Thread(target=maintenance, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()
     threading.Thread(target=deliver, daemon=True).start()
