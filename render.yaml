@@ -22,4 +22,4 @@ services:
       - key: PUBLIC_BASE_URL
         value: https://dellivery-ndr-rescue-1trh.onrender.com
       - key: PROVIDER_CHECK_ON_START
-        value: "0"
+        value: "1"

@@ -20,7 +20,14 @@ def run():
                 response.read()
             print("Provider check OpenAI: passed", flush=True)
         except urllib.error.HTTPError as exc:
-            print("Provider check OpenAI: HTTP", exc.code, flush=True)
+            try:
+                code = json.load(exc).get("error", {}).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            known = {"credit_balance_exhausted", "insufficient_quota", "rate_limit_exceeded",
+                     "slow_down", "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+                     "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded"}
+            print("Provider check OpenAI: HTTP", exc.code, code if code in known else "unclassified", flush=True)
         except OSError:
             print("Provider check OpenAI: connection failed", flush=True)
     else:
