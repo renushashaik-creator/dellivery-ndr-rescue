@@ -43,6 +43,7 @@ class TMS:
                 if e.code != 429 and e.code < 500:
                     raise
                 wait = float(e.headers.get("Retry-After", 0) or 0)
+                e.close()
             except (OSError, TimeoutError, ValueError):
                 wait = 0
             if attempt == 5:

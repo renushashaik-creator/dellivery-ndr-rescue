@@ -8,6 +8,9 @@ import threading
 import time
 import uuid
 import urllib.request
+import outcomes
+import voice
+import model_intent
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,6 +58,10 @@ def init():
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, session TEXT, phone TEXT,
           text TEXT, due REAL, attempts INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS channel_contacts(session TEXT PRIMARY KEY, phone TEXT);
+        CREATE TABLE IF NOT EXISTS observations(session TEXT PRIMARY KEY, status TEXT,
+          updated REAL, due REAL, failures INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS tms_events(session TEXT, fingerprint TEXT,
+          PRIMARY KEY(session,fingerprint));
         """)
 
 
@@ -73,7 +80,8 @@ def contact_id(e):
     return "contact:" + hashlib.sha256(str(phone).encode()).hexdigest() if phone else e["awb"]
 
 def enqueue(s, phone, text, suffix):
-    if not os.environ.get("CHAT_DELIVERY_URL") or not os.environ.get("PUBLIC_BASE_URL"):
+    bridge = bool(os.environ.get("CHAT_DELIVERY_URL") and os.environ.get("PUBLIC_BASE_URL"))
+    if not bridge and not voice.configured():
         return
     with db() as c:
         if phone:
@@ -82,6 +90,8 @@ def enqueue(s, phone, text, suffix):
             row = c.execute("SELECT phone FROM channel_contacts WHERE session=?", (s["id"],)).fetchone()
             phone = row["phone"] if row else None
         if not phone:
+            return
+        if not bridge:
             return
         c.execute("INSERT OR IGNORE INTO outbox(id,session,phone,text,due) VALUES(?,?,?,?,?)",
                   (s["id"] + ":" + suffix, s["id"], phone, text, time.time()))
@@ -95,6 +105,26 @@ def event(sid, kind, text=""):
     with db() as c:
         c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
                   (sid, kind, masked(text), time.time()))
+
+def contact(sid, source):
+    with LOCK:
+        s = load(sid)
+        if not s.get("contacted_at") and s["status"] == "open" and not suppressed(s):
+            s["contacted_at"] = time.time()
+            save(s)
+            event(sid, "contacted", source)
+
+def timestamp(value):
+    try:
+        return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+def schedule_sync(sid, due=None):
+    with db() as c:
+        c.execute("""INSERT INTO observations(session,due) VALUES(?,?)
+          ON CONFLICT(session) DO UPDATE SET due=MIN(observations.due,excluded.due)""",
+          (sid, due if due is not None else time.time()))
 
 
 def save(s):
@@ -135,11 +165,13 @@ def start(event_data, key):
              "tenant": tid, "brand": event_data.get("brand", ""), "reason": event_data["reason_code"],
              "lang": lang, "status": "opted_out" if opted else "open", "created": time.time(),
              "city": event_data.get("address", {}).get("city", ""), "reminded": False,
-             "contact": contact_id(event_data), "policy": rules}
+             "contact": contact_id(event_data), "policy": rules,
+             "attempted_at": timestamp(event_data.get("attempted_at"))}
         with db() as c:
             c.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)",
                       (s["id"], s["awb"], s["ndr"], tid, json.dumps(s), time.time(), time.time()))
         event(s["id"], "ndr_received", s["reason"])
+        schedule_sync(s["id"], time.time() + 3600 + int(s["id"][:4], 16) % 3600)
         if opted:
             return s, []
         msg = initial(s["reason"], lang, rules.get("tone", "polite"))
@@ -180,14 +212,20 @@ def write(s, action, payload):
             c.execute("INSERT OR IGNORE INTO opted VALUES(?,?)", (s["tenant"], s["awb"]))
     save(s)
     event(s["id"], "tms_written", action)
+    schedule_sync(s["id"])
     return result
 
 
 def message(sid, text):
     with LOCK:
+        contact(sid, "Customer replied")
         s = load(sid)
         if suppressed(s):
             return {"messages": []}
+        if s["status"] == "needs_ops" and s.get("reminded") and not s.get("replied"):
+            s["status"] = "open"
+            save(s)
+            event(sid, "resumed", "Customer replied after reminder")
         with db() as c:
             c.execute("DELETE FROM channel_contacts WHERE session=?", (sid,))
             c.execute("DELETE FROM outbox WHERE session=?", (sid,))
@@ -195,6 +233,11 @@ def message(sid, text):
         s["replied"] = True
         old_lang = s["lang"]
         action, payload, reply = interpret(text, s)
+        if action == "redirect" and s["status"] == "open" and not s.get("proposal"):
+            inferred = model_intent.classify(text)
+            if inferred in ("rto", "prepaid"):
+                action = inferred
+                payload = ({"reason": "Customer indicated refusal"} if action == "rto" else {"mode": "prepaid"})
         if action != "opt_out" and s["lang"] not in s.get("policy", {}).get("languages", ["en", "hi", "hinglish", "ta"]):
             s["lang"] = old_lang
             s["status"] = "needs_ops"
@@ -317,12 +360,12 @@ def maintenance():
                             write(s, i["action"], i["payload"])
                         except Exception:
                             continue
-                    if s["status"] == "open" and not s.get("reminded") and not s.get("replied") and time.time() - s["created"] > 3600:
+                    if s["status"] == "open" and s.get("contacted_at") and not s.get("reminded") and not s.get("replied") and time.time() - s["contacted_at"] > 3600:
                         s["reminded"] = True
                         save(s)
                         event(s["id"], "agent", WORDS[s["lang"]][9])
                         enqueue(s, None, WORDS[s["lang"]][9], "reminder")
-                    if s["status"] == "open" and s.get("reminded") and time.time() - s["created"] > 7200:
+                    if s["status"] == "open" and s.get("reminded") and time.time() - s["contacted_at"] > 7200:
                         s["status"] = "needs_ops"
                         save(s)
                         event(s["id"], "handoff", "No reply after reminder")
@@ -370,12 +413,100 @@ def deliver():
                         res.read()
                     with db() as c:
                         c.execute("DELETE FROM outbox WHERE id=?", (job["id"],))
+                    contact(s["id"], "Chat provider accepted invitation")
                     event(s["id"], "channel_accepted", "Chat invitation accepted by provider")
                 except OSError:
                     with db() as c:
                         c.execute("UPDATE outbox SET attempts=attempts+1,due=? WHERE id=?",
                                   (time.time() + min(3600, 30 * 2**min(job["attempts"], 7)), job["id"]))
         time.sleep(5)
+
+def sync_one(sid):
+    s = load(sid)
+    key = KEYS.get(s["tenant"])
+    if not key:
+        raise RuntimeError("Tenant not loaded")
+    shipment = TMS(key, BASE).request("/v1/shipments/" + s["awb"])
+    now = time.time()
+    with LOCK:
+        with db() as c:
+            c.execute("""INSERT INTO observations(session,status,updated,due,failures) VALUES(?,?,?,?,0)
+              ON CONFLICT(session) DO UPDATE SET status=excluded.status,updated=excluded.updated,
+              due=excluded.due,failures=0""", (sid, shipment.get("status"), now,
+                  now + (86400 if outcomes.terminal(shipment.get("status")) else 3600)))
+            for item in shipment.get("timeline", []):
+                fingerprint = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                inserted = c.execute("INSERT OR IGNORE INTO tms_events VALUES(?,?)", (sid, fingerprint)).rowcount
+                if inserted:
+                    c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
+                              (sid, "tms_" + str(item.get("event", "event")).lower(),
+                               masked(item.get("detail", "")), timestamp(item.get("at")) or now))
+        current = load(sid)
+        if outcomes.terminal(shipment.get("status")) and current["status"] in ("open", "needs_ops", "human"):
+            current["status"] = "closed"
+            save(current)
+            event(sid, "closed", "Shipment reached a terminal TMS status")
+    return shipment
+
+def sync_worker():
+    # Backfill observations for sessions created before this feature was deployed.
+    with db() as c:
+        c.execute("""INSERT OR IGNORE INTO observations(session,due)
+                     SELECT id,? FROM sessions""", (time.time() + 60,))
+    while True:
+        with db() as c:
+            row = c.execute("SELECT session,failures FROM observations WHERE due<=? ORDER BY due LIMIT 1",
+                            (time.time(),)).fetchone()
+        if row:
+            try:
+                sync_one(row["session"])
+            except Exception:
+                delay = min(3600, 30 * 2 ** min(row["failures"], 7))
+                with db() as c:
+                    c.execute("UPDATE observations SET failures=failures+1,due=? WHERE session=?",
+                              (time.time() + delay, row["session"]))
+        time.sleep(8)
+
+def voice_once(sid):
+    if not voice.configured():
+        return
+    with LOCK:
+        s = load(sid)
+        if s["status"] != "needs_ops" or not s.get("reminded") or s.get("replied") or s.get("voice_attempted") or suppressed(s):
+            return
+        if not s.get("policy", {}).get("voice_enabled", True):
+            return
+        with db() as c:
+            row = c.execute("SELECT phone FROM channel_contacts WHERE session=?", (sid,)).fetchone()
+        if not row:
+            return
+        # A call may succeed even if the response is lost. Never automatically redial.
+        s["voice_attempted"] = True
+        save(s)
+        event(sid, "voice_attempt", "Outbound call requested")
+        try:
+            call_id = voice.call(row["phone"], s["lang"])
+            event(sid, "voice_accepted", "Call accepted: " + call_id)
+        except Exception:
+            event(sid, "voice_uncertain", "Call not confirmed; operator review required")
+        finally:
+            with db() as c:
+                c.execute("DELETE FROM channel_contacts WHERE session=?", (sid,))
+
+def voice_worker():
+    if not voice.configured():
+        return
+    while True:
+        for s in listing():
+            if s["status"] == "needs_ops" and s.get("reminded"):
+                voice_once(s["id"])
+        time.sleep(30)
+
+def metrics():
+    sessions = listing()
+    with db() as c:
+        observations = {r["session"]: dict(r) for r in c.execute("SELECT * FROM observations")}
+    return outcomes.summarize(sessions, observations)
 
 
 def listing():
@@ -401,6 +532,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self.send(200, (ROOT / "static/index.html").read_bytes(), "text/html; charset=utf-8")
         if re.fullmatch(r"/chat/[a-f0-9]{32}", path):
+            try:
+                contact(path.rsplit("/", 1)[1], "Customer opened chat")
+            except ValueError:
+                return self.send(404, {"error": "Not found"})
             return self.send(200, (ROOT / "static/chat.html").read_bytes(), "text/html; charset=utf-8")
         m = re.fullmatch(r"/api/chat/([a-f0-9]{32})", path)
         if m:
@@ -416,14 +551,16 @@ class Handler(BaseHTTPRequestHandler):
             items = listing()
             rescued = sum(s.get("outcome") in ("reattempt", "address_update", "prepaid") for s in items)
             cost = sum(float(s.get("policy", {}).get("cost_per_contact_inr", 0.5)) for s in items if s["status"] != "opted_out")
-            return self.send(200, {"estimated_cost_per_rescue": round(cost / rescued, 2) if rescued else None,
+            return self.send(200, {"metrics": metrics(), "estimated_cost_per_rescue": round(cost / rescued, 2) if rescued else None,
                 "shipments": [{k: s.get(k) for k in ("id","awb","brand","reason","status","lang","outcome","created","resolved")} for s in items]})
+        if path == "/api/metrics":
+            return self.send(200, metrics())
         m = re.fullmatch(r"/api/conversations/([a-f0-9]+)", path)
         if m:
             try:
                 s = load(m[1])
                 with db() as c:
-                    events = [dict(r) for r in c.execute("SELECT kind,text,at FROM events WHERE session=? ORDER BY id", (m[1],))]
+                    events = [dict(r) for r in c.execute("SELECT kind,text,at FROM events WHERE session=? ORDER BY at,id", (m[1],))]
                 return self.send(200, {"shipment": {k:s.get(k) for k in ("id","awb","brand","reason","status","outcome")}, "events": events})
             except ValueError:
                 return self.send(404, {"error": "Not found"})
@@ -443,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
                 key, awb = data["tms_api_key"], data["awb"]
                 e = TMS(key, BASE).event(awb)
                 s, msgs = start(e, key)
+                if msgs:
+                    contact(s["id"], "Evaluation chat opened")
                 return self.send(200, {"conversation_id": s["id"], "messages": msgs})
             m = re.fullmatch(r"/api/eval/conversations/([a-f0-9]+)/messages", path)
             if m and os.environ.get("ENABLE_EVAL") == "1":
@@ -480,6 +619,8 @@ if __name__ == "__main__":
     threading.Thread(target=maintenance, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()
     threading.Thread(target=deliver, daemon=True).start()
+    threading.Thread(target=sync_worker, daemon=True).start()
+    threading.Thread(target=voice_worker, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
     print("Dellivery pilot listening", server.server_port, flush=True)
     server.serve_forever()

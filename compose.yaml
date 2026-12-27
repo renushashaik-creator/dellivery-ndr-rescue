@@ -1,0 +1,22 @@
+services:
+  pilot:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      TMS_API_KEY: ${TMS_API_KEY:-}
+      ENABLE_EVAL: ${ENABLE_EVAL:-0}
+      CHAT_DELIVERY_URL: ${CHAT_DELIVERY_URL:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      MODEL_FALLBACK: ${MODEL_FALLBACK:-0}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      VOICE_ENABLED: ${VOICE_ENABLED:-0}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+    volumes:
+      - pilot-data:/data
+    restart: unless-stopped
+volumes:
+  pilot-data:

@@ -1,0 +1,41 @@
+"""Start the deployed entry point and verify its HTTP surface locally."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+with tempfile.TemporaryDirectory() as folder:
+    env = dict(os.environ, PORT="18083", ENABLE_EVAL="1", DB_PATH=os.path.join(folder, "smoke.db"))
+    for key in ("TMS_API_KEY", "CHAT_DELIVERY_URL", "VOICE_ENABLED"):
+        env.pop(key, None)
+    process = subprocess.Popen([sys.executable, "app.py"], env=env, stdout=subprocess.DEVNULL)
+    try:
+        base = "http://127.0.0.1:18083"
+        for _ in range(60):
+            try:
+                with urllib.request.urlopen(base, timeout=1) as r:
+                    assert b"Dellivery" in r.read()
+                break
+            except OSError:
+                time.sleep(.25)
+        else:
+            raise RuntimeError("Pilot failed to start")
+        with urllib.request.urlopen(base + "/api/metrics") as r:
+            assert json.load(r)["shipments"] == 0
+        req = urllib.request.Request(base + "/api/eval/conversations", data=b"{}",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            assert e.code == 400, e.code
+            e.close()
+        else:
+            raise AssertionError("Expected missing input to be rejected")
+        print("HTTP smoke checks passed")
+    finally:
+        process.terminate()
+        process.wait(timeout=10)

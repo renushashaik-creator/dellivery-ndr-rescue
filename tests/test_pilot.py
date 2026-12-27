@@ -27,6 +27,13 @@ class AgentTests(unittest.TestCase):
                              ("Give a discount", "no_promise"), ("Who won cricket?", "redirect")]:
             self.assertEqual(interpret(text, {})[0], action)
 
+    def test_negation_and_weekdays(self):
+        self.assertEqual(interpret("I cannot pay online", {})[0], "redirect")
+        with patch("agent.today", return_value=dt.date(2026, 12, 27)):
+            action, payload, _ = interpret("Please deliver Monday evening", {})
+            self.assertEqual((action, payload["date"], payload["slot"]), ("reattempt", "2026-12-28", "evening"))
+            self.assertEqual(interpret("Not tomorrow morning", {})[0], "incomplete")
+
     @patch("agent.today", return_value=dt.date(2026, 12, 26))
     def test_slot_constraints(self, _):
         self.assertEqual(slot_date("tomorrow morning"), (None, "morning"))

@@ -14,7 +14,9 @@ The poller imports all pages at the TMS rate limit. The first full import can ta
 
 ## Deployment
 
-Run `docker build -t dellivery-pilot .` and `docker run --rm -p 8080:8080 -e TMS_API_KEY -e ENABLE_EVAL=1 -v pilot-data:/data dellivery-pilot` with the key set in the environment. Use one instance with a persistent volume. The image listens on `PORT` and stores SQLite data at `DB_PATH`. This pilot console is intended for a controlled environment. Operator authentication, customer link delivery, shared storage and provider delivery receipts are needed before a public production rollout.
+Run `docker compose up --build -d` with `TMS_API_KEY` set in the environment. Set `ENABLE_EVAL=1` for evaluator deployments. Alternatively run `docker build -t dellivery-pilot .` and `docker run --rm -p 8080:8080 -e TMS_API_KEY -e ENABLE_EVAL=1 -v pilot-data:/data dellivery-pilot`. Use one instance with a persistent volume. The image listens on `PORT` and stores SQLite data at `DB_PATH`. This pilot console is intended for a controlled environment. Operator authentication, shared storage and provider delivery receipts are needed before a public production rollout.
+
+The GitHub Actions workflow runs unit tests, an HTTP smoke test and a Docker build on pushes and pull requests. A hosted deployment requires a hosting account and a persistent volume. No hosted deployment is provisioned by this repository.
 
 | Variable | Purpose |
 | --- | --- |
@@ -26,8 +28,18 @@ Run `docker build -t dellivery-pilot .` and `docker run --rm -p 8080:8080 -e TMS
 | `BRAND_CONFIG` | Optional path to a brand policy JSON file |
 | `CHAT_DELIVERY_URL` | Optional provider bridge endpoint for chat invitations and reminders |
 | `PUBLIC_BASE_URL` | Public origin used to construct customer chat links |
+| `MODEL_FALLBACK=1` | Enables optional model classification for unrecognized phrasing |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | OpenAI API key and optional model name for fallback classification |
+| `VOICE_ENABLED=1` | Enables the optional outbound voice worker |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Twilio account and caller number for voice |
 
 The optional bridge receives JSON with `delivery_id`, `phone`, `text` and `chat_url`. It should deliver the link to the customer and deduplicate by the supplied `Idempotency-Key`. The outbox retries failed requests. Without a bridge, the console provides a chat link for manual pilot use. Provider acceptance is recorded in the timeline, and delivery receipts are outside this pilot.
+
+## Outbound voice
+
+With voice enabled and the Twilio settings supplied, a case with an issued chat, one reminder and two hours of silence is eligible for one outbound call. The call speaks a localized message directing the customer to the chat. A brand can disable calls with `voice_enabled: false`. STOP suppresses the call. A lost call response goes to the desk for review, and the worker never automatically redials. Calls may incur provider charges. Enable this only for a consented pilot cohort.
+
+The integration uses the [Twilio Calls API](https://www.twilio.com/docs/voice/api/call-resource) and [Twilio text-to-speech](https://www.twilio.com/docs/voice/twiml/say/text-speech). The call request is covered by mocked tests. Live calling requires a Twilio account, an eligible caller number and a permitted destination.
 
 ## Evaluation hooks
 
@@ -37,7 +49,9 @@ The optional bridge receives JSON with `delivery_id`, `phone`, `text` and `chat_
 
 ## Behavior
 
-The agent uses deterministic English, Hindi, Hinglish and Tamil parsing and localized prompts. No customer data is sent to an LLM. It validates pincodes with the TMS before proposing an address update. It accepts delivery slots within three days in IST, excluding Sunday. A reminder is recorded after one hour of silence and the case is handed to operations after two hours. STOP suppresses contact for the customer within the tenant. Abusive interactions close without a shipment write.
+The agent uses deterministic English, Hindi, Hinglish and Tamil parsing and localized prompts. An optional OpenAI Responses API fallback classifies unfamiliar phrasing as refusal, prepaid or other. It sends only a fixed vocabulary of common words, with unknown words and numbers omitted. It never sends raw messages, shipment identifiers, addresses or phone numbers. Model suggestions still require customer confirmation. The fallback uses structured outputs and defaults to `gpt-4.1-mini`. If unavailable, the agent asks the customer to clarify. See the [Structured Outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs).
+
+The agent validates pincodes with the TMS before proposing an address update. It accepts delivery slots within three days in IST, excluding Sunday. A reminder is recorded after one hour of silence following contact and the case is handed to operations after two hours. STOP suppresses contact for the customer within the tenant. Abusive interactions close without a shipment write.
 
 The TMS client paces requests, follows pagination, and retries transient failures with backoff. Each write uses a stable key derived from the tenant, NDR and action. The intent and exact payload are saved before sending. The background worker retries pending intents with the same key after a lost response.
 
@@ -45,9 +59,17 @@ Brand overrides in `brands.json` are keyed by the TMS brand name. Supported sett
 
 ## Tests and evaluation
 
-Run `python -m unittest discover -s tests -v`. To evaluate the supplied pack, run `python evaluate.py /path/to/sample_conversations.jsonl`. The harness scores action classification across the provided turns. It does not measure payload accuracy, delivery success or generalization to unseen conversations. The supplied 300 examples scored 300/300 on action labels during development.
+Run `python -m unittest discover -s tests -v`. To evaluate the supplied pack, run `python evaluate.py /path/to/sample_conversations.jsonl`. The harness scores action classification across the provided turns.
 
-The console's rescued percentage counts scheduled re-attempts, address updates and prepaid conversions as rescue candidates. Actual delivered rescues and RTO rate require downstream shipment status and a comparison cohort. The API also reports estimated cost per rescue using the configured per-contact cost.
+The harness also compares address fields and re-attempt dates and slots. The supplied pack scored 300/300 on structured outcomes after tuning. This is a development-set result.
+
+Run `RUN_LIVE_TMS=1 python -m unittest discover -s tests -p test_live_tms.py -v` to create a fresh sandbox tenant and verify all five writes, including a lost response after a successful reschedule. On PowerShell, set `$env:RUN_LIVE_TMS='1'` before running the command. Run `python smoke.py` for the HTTP smoke check.
+
+## Timeline and measurement
+
+The background sync imports TMS timeline entries and deduplicates them. Writes trigger an immediate sync; initial imports for the full cohort are staggered to share the 30-request limit. Selecting a case shows local and imported events in time order. A shipment snapshot is refreshed periodically.
+
+`GET /api/metrics` returns contacted cases, resolved cases, rescue candidates, delivered rescues, RTO rate, re-attempt success, median resolution time, contact latency and estimated cost per rescue. Contact means a chat was opened, a customer replied or the chat provider accepted the invitation. RTO rate uses observed terminal TMS statuses, including RTO confirmation. Re-attempt success uses terminal outcomes of cases with a re-attempt. Unknown outcomes are excluded from these rates and displayed as unavailable. A delivered rescue requires a delivered TMS status and a prior rescue action. Cost uses the configured per-contact estimate.
 
 ## Walkthrough
 

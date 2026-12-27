@@ -49,11 +49,30 @@ def slot_date(text):
         offset = 0
     else:
         match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+        if not match:
+            numeric = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", text)
+            if numeric:
+                try:
+                    offset = (dt.date(int(numeric[3]), int(numeric[2]), int(numeric[1])) - today()).days
+                except ValueError:
+                    return None, slot
         if match:
             try:
                 offset = (dt.date.fromisoformat(match[1]) - today()).days
             except ValueError:
                 pass
+        if offset is None:
+            weekdays = [
+                r"monday|somvar|सोमवार|திங்கள்", r"tuesday|mangalvar|मंगलवार|செவ்வாய்",
+                r"wednesday|budhvar|बुधवार|புதன்", r"thursday|guruvar|गुरुवार|வியாழ",
+                r"friday|shukravar|शुक्रवार|வெள்ளி", r"saturday|shanivar|शनिवार|சனி",
+                r"sunday|ravivar|रविवार|ஞாயிற"]
+            for day, pattern in enumerate(weekdays):
+                if has(text, pattern):
+                    offset = (day - today().weekday()) % 7
+                    if offset == 0 and has(text, r"\bnext\b"):
+                        offset = 7
+                    break
     if offset is None or not 0 <= offset <= 3:
         return None, slot
     date = today() + dt.timedelta(days=offset)
@@ -62,12 +81,15 @@ def slot_date(text):
 
 def initial(reason, lang, tone="polite"):
     w = WORDS[lang]
-    if tone == "concise":
-        return {"en": "Delivery help. Please tell us your preferred next step.",
-                "hi": "डिलीवरी के लिए अपना अगला विकल्प बताएं।",
-                "hinglish": "Delivery ka next step bata dijiye.",
-                "ta": "டெலிவரிக்கு அடுத்த விருப்பத்தைச் சொல்லுங்கள்."}[lang]
-    return w[0 if reason == "ADDRESS_ISSUE" else 2 if reason in ("CUSTOMER_REFUSED", "COD_NOT_READY") else 1]
+    prompts = {
+        "en": {"CUSTOMER_NOT_REACHABLE": "We missed you at delivery.", "ADDRESS_ISSUE": "The courier reported an address issue.", "CUSTOMER_REFUSED": "The courier reported that the order was refused.", "COD_NOT_READY": "The courier could not collect cash.", "FUTURE_DELIVERY_REQUESTED": "We can arrange another delivery time."},
+        "hi": {"CUSTOMER_NOT_REACHABLE": "डिलीवरी के समय आपसे संपर्क नहीं हो पाया।", "ADDRESS_ISSUE": "कूरियर को पते में समस्या मिली।", "CUSTOMER_REFUSED": "कूरियर ने बताया कि ऑर्डर लेने से मना किया गया।", "COD_NOT_READY": "नकद भुगतान नहीं हो पाया।", "FUTURE_DELIVERY_REQUESTED": "हम नया डिलीवरी समय तय कर सकते हैं।"},
+        "hinglish": {"CUSTOMER_NOT_REACHABLE": "Delivery ke waqt aapse contact nahi hua.", "ADDRESS_ISSUE": "Courier ko address mein dikkat mili.", "CUSTOMER_REFUSED": "Courier ne bataya ki order refuse hua.", "COD_NOT_READY": "Cash payment nahi ho payi.", "FUTURE_DELIVERY_REQUESTED": "Naya delivery time fix kar sakte hain."},
+        "ta": {"CUSTOMER_NOT_REACHABLE": "டெலிவரியின் போது உங்களைத் தொடர்புகொள்ள முடியவில்லை.", "ADDRESS_ISSUE": "முகவரியில் சிக்கல் இருப்பதாகத் தெரிவிக்கப்பட்டது.", "CUSTOMER_REFUSED": "ஆர்டரை ஏற்க மறுத்ததாகத் தெரிவிக்கப்பட்டது.", "COD_NOT_READY": "பணமாகச் செலுத்த முடியவில்லை.", "FUTURE_DELIVERY_REQUESTED": "புதிய டெலிவரி நேரத்தை ஏற்பாடு செய்யலாம்."},
+    }
+    question = w[0 if reason == "ADDRESS_ISSUE" else 2 if reason in ("CUSTOMER_REFUSED", "COD_NOT_READY") else 1]
+    prefix = prompts.get(lang, {}).get(reason, "")
+    return question if tone == "concise" or not prefix else prefix + " " + question
 
 
 def interpret(text, state):
@@ -81,6 +103,8 @@ def interpret(text, state):
         return "close_politely", {}, w[6]
     if has(text, r"discount|refund|free delivery|chh[u ]?t|chhoot|छूट|रिफंड|தள்ளுபடி|பணம் திருப்ப"):
         return "no_promise", {}, w[5]
+    if has(text, r"cannot pay online|can.t pay online|no online payment|not prepaid|don.t (switch|pay)|ऑनलाइन नहीं|ஆன்லைன்.*முடியாது"):
+        return "redirect", {}, w[8]
     if has(text, r"never ordered|not ordered|didn.t order|don.t want|cancel|return (it|this|the order)|order (hi )?nahi|nahi chahiye|वापस|नहीं चाहिए|ऑर्डर नहीं|ऑर्डर नहीं किया|रद्द|ஆர்டர் செய்யவில்லை|வேண்டாம்|திருப்பி அனுப்பு|ரத்து"):
         return "rto", {"reason": "customer refused or did not order"}, None
     if has(text, r"\b(prepaid|upi|online|payment link|pay online|pay digitally)\b|ऑनलाइन|भुगतान|ஆன்லை"):
@@ -92,6 +116,7 @@ def interpret(text, state):
         cleaned = re.sub(r"(?:pin\s*code|pincode|pin|पिनकोड|பின்கோடு)\s*[: -]*\d+.*$", "", text, flags=re.I)
         cleaned = re.sub(r"[, ]*\b\d{5,6}\b.*$", "", cleaned)
         cleaned = re.sub(r"^.*?(?:full address:|it is|address is|address galat hai|missing tha\.|पता गलत है।|முகவரி தவறு\.)[,: .]*", "", cleaned, flags=re.I).strip(" ,।.")
+        cleaned = re.sub(r"^(?:wrong[.! ]*)?(?:it is[ ,:]*)", "", cleaned, flags=re.I)
         parts = [p.strip(" ,।.") for p in cleaned.split(",") if p.strip(" ,।.")]
         landmark = ""
         for i, p in enumerate(parts):
@@ -113,6 +138,14 @@ def interpret(text, state):
     if pin:
         return "incomplete", {}, w[9]
     date, slot = slot_date(text)
+    explicit_day = has(text, r"tomorrow|today|\b(kal|parso|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|कल|आज|परसों|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार|நாளை|இன்று|திங்கள்|செவ்வாய்|புதன்|வியாழ|வெள்ளி|சனி|ஞாயிற|\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}")
+    schedule_context = slot or has(text, r"deliver|schedule|reschedule|delivery|bhej|aana|डिलीवरी|भेज|டெலிவரி|அனுப்பு") or re.fullmatch(
+        r"\s*(today|tomorrow|day after tomorrow|kal|parso|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)[.! ]*", text, re.I)
+    if explicit_day and not schedule_context:
+        return "redirect", {}, w[8]
+    if explicit_day and (not date or has(text, r"\b(not|can't|cannot)\s+(?:do\s+|on\s+)?(?:tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:tomorrow|today|kal|parso)\s+(?:nahi|not)|कल नहीं|आज नहीं|நாளை இல்லை")):
+        state.pop("partial", None)
+        return "incomplete", {}, w[1]
     old = state.get("partial", {})
     if date or slot:
         date = date or (dt.date.fromisoformat(old["date"]) if old.get("date") else None)

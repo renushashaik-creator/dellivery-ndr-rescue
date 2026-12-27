@@ -6,7 +6,7 @@ The Gurugram NDR desk of 40 agents calls customers from a spreadsheet after fail
 
 ## Pilot
 
-Poll the paginated NDR feed because webhook delivery can drop events. Start a language-aware chat for each new NDR, collect a proposed action, obtain confirmation, then write it to the TMS with a stable idempotency key. The desk can inspect the timeline and take over. A single reminder follows an hour of silence; after two hours the desk receives the case. STOP suppresses further contact. The web chat is the pilot channel. A production WhatsApp provider and outbound link delivery require a separate channel connection.
+Poll the paginated NDR feed because webhook delivery can drop events. Start a language-aware chat for each new NDR, collect a proposed action, obtain confirmation, then write it to the TMS with a stable idempotency key. The desk can inspect the timeline and take over. A single reminder follows an hour of silence; after two hours the desk receives the case. An optional Twilio call can direct a consented customer to the chat. STOP suppresses further contact. The web chat is the pilot channel, with an optional bridge for outbound link delivery.
 
 In scope are re-attempt slots today through three days ahead, excluding Sundays in IST, address corrections with landmark and serviceability checks, prepaid conversion through the TMS, and explicit refusal/RTO. Abuse ends the interaction politely. Off-topic requests return to delivery. Out of scope are refunds, discounts, free delivery, payment collection by the agent, and automatic courier dispatch outside TMS.
 
@@ -16,4 +16,4 @@ The brief reports 18% first-attempt failure for COD, 31% pilot RTO and ₹150–
 
 ## Risks and decisions
 
-Rate limits and lost write responses require paced polling, retries and stable write keys. A missed or ambiguous customer message goes to the desk. Incorrect pincodes can delay delivery, so validate before writing. Avoid sending PII to AI providers and mask conversation details in logs. Review false positives in each language weekly. The pilot uses deterministic multilingual parsing and no external LLM. A single-process SQLite deployment suits a controlled pilot; production needs a durable shared store, authenticated operator access, provider delivery receipts, and measured delivery outcomes.
+Rate limits and lost write responses require paced polling, retries and stable write keys. A missed or ambiguous customer message goes to the desk. Incorrect pincodes can delay delivery, so validate before writing. Avoid sending PII to AI providers and mask conversation details in logs. Review false positives in each language weekly. The pilot uses multilingual parsing with an optional model fallback on minimized word sequences. A single-process SQLite deployment suits a controlled pilot. Production needs a durable shared store, authenticated operator access and provider delivery receipts.
