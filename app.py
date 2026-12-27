@@ -1,4 +1,5 @@
 import hashlib
+import datetime as dt
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from agent import WORDS, initial, interpret
+from agent import WORDS, initial, interpret, today
 from tms import TMS
 
 ROOT = Path(__file__).resolve().parent
@@ -269,6 +270,35 @@ def message(sid, text):
             event(sid, "agent", r["text"])
         return {"messages": replies}
 
+def operator_resolve(sid, action, payload):
+    with LOCK:
+        s = load(sid)
+        if s["status"] != "human" or suppressed(s) or s.get("intent"):
+            raise ValueError("Case is not available for operator resolution")
+        if action not in s.get("policy", {}).get("allowed_actions", ["reattempt", "address_update", "prepaid", "rto"]):
+            raise ValueError("Action not allowed")
+        if action == "reattempt":
+            date = dt.date.fromisoformat(payload["date"])
+            if not 0 <= (date - today()).days <= 3 or date.weekday() == 6 or payload["slot"] not in ("morning", "afternoon", "evening"):
+                raise ValueError("Invalid slot")
+            payload = {"date": date.isoformat(), "slot": payload["slot"], "note": "Operator confirmed"}
+        elif action == "address_update":
+            if not all(payload.get(k) for k in ("line1", "landmark", "city", "pincode")) or not re.fullmatch(r"[1-9]\d{5}", payload["pincode"]):
+                raise ValueError("Incomplete address")
+            service = TMS(KEYS[s["tenant"]], BASE).request("/v1/pincodes/" + payload["pincode"])
+            if not service.get("serviceable"):
+                raise ValueError("Pincode is not serviceable")
+            payload = {k: payload[k] for k in ("line1", "landmark", "city", "pincode")}
+        elif action == "prepaid":
+            payload = {"mode": "prepaid"}
+        elif action == "rto":
+            payload = {"reason": "Customer refusal confirmed by operator"}
+        else:
+            raise ValueError("Unknown action")
+        write(s, action, payload)
+        event(sid, "operator_resolved", action)
+        return {"ok": True}
+
 
 def maintenance():
     key = os.environ.get("TMS_API_KEY")
@@ -417,14 +447,18 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/eval/conversations/([a-f0-9]+)/messages", path)
             if m and os.environ.get("ENABLE_EVAL") == "1":
                 return self.send(200, message(m[1], str(data["text"])))
-            m = re.fullmatch(r"/api/conversations/([a-f0-9]+)/(messages|takeover|release|operator)", path)
+            m = re.fullmatch(r"/api/conversations/([a-f0-9]+)/(messages|takeover|release|operator|resolve)", path)
             if m:
                 sid, op = m.groups()
                 if op == "messages":
                     return self.send(200, message(sid, str(data["text"])))
+                if op == "resolve":
+                    return self.send(200, operator_resolve(sid, data["action"], data.get("payload", {})))
                 with LOCK:
                     s = load(sid)
                     if op == "takeover":
+                        if s["status"] not in ("open", "needs_ops") or suppressed(s) or s.get("intent"):
+                            raise ValueError("Case cannot be taken over")
                         s["status"] = "human"
                         event(sid, "handoff", "Human takeover")
                     elif op == "release" and s["status"] == "human":

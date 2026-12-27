@@ -54,7 +54,7 @@ class TMS:
         seen = set()
         while page and page not in seen:
             seen.add(page)
-            result = self.request(f"/v1/ndr?page={page}&per_page=50")
+            result = self.request(f"/v1/ndr?status=open&page={page}&per_page=50")
             yield from result["data"]
             page = result.get("next_page")
 

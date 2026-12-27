@@ -70,6 +70,15 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(app.load(sid)["outcome"], "reattempt")
 
     @patch("app.TMS.write", return_value={"ok": True})
+    def test_operator_resolves_after_takeover(self, write):
+        self.s["status"] = "human"
+        app.save(self.s)
+        with patch("app.today", return_value=dt.date(2026, 12, 27)):
+            app.operator_resolve(self.s["id"], "reattempt", {"date": "2026-12-28", "slot": "evening"})
+        self.assertEqual(write.call_count, 1)
+        self.assertEqual(app.load(self.s["id"])["outcome"], "reattempt")
+
+    @patch("app.TMS.write", return_value={"ok": True})
     def test_stop_suppresses_future_contact(self, write):
         app.message(self.s["id"], "STOP")
         e = dict(self.e, awb="A2", ndr_id="N2")
