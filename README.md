@@ -19,6 +19,7 @@ The pilot has no login screen. The local demo requires no test username or passw
 | TMS polling, retries and idempotent writes | Implemented and tested against the sandbox |
 | English, Hinglish, Hindi and Tamil chat | Implemented, with confirmation and human takeover |
 | Address serviceability and opt-out | Implemented and sandbox tested |
+| Bonus pincode and Hindi/Tamil scripts | Verified on the hosted pilot with fresh sandbox shipments |
 | Ops console and timeline | Implemented |
 | Sample evaluation | 300/300 structured outcomes on the development pack |
 | Optional model and voice providers | Protocol simulations passed, live accounts not verified |

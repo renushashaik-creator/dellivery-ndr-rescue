@@ -42,3 +42,16 @@ python evaluate.py /path/to/sample_conversations.jsonl
 The 300 supplied conversations are a development set. The harness compares action labels and structured slot/address fields. It does not measure unseen-case accuracy or real delivery outcomes. The public repository does not include the pilot pack.
 
 Live Twilio calls and OpenAI requests require separate provider accounts. The default suite uses a local provider simulator and does not incur provider charges.
+
+## Hosted bonus checks
+
+The opt-in bonus test checks serviceable and unserviceable pincodes, native Hindi and Tamil opening messages, and confirmed address updates against the hosted pilot and fresh TMS sandbox shipments.
+
+```powershell
+$env:RUN_LIVE_BONUS='1'
+$env:LIVE_PILOT_URL='https://dellivery-ndr-rescue-1trh.onrender.com'
+python -m unittest discover -s tests -p test_live_bonus.py -v
+Remove-Item Env:RUN_LIVE_BONUS, Env:LIVE_PILOT_URL
+```
+
+This test writes only to newly created sandbox shipments. Outbound voice requires a working Twilio account and a consenting recipient.
