@@ -12,14 +12,14 @@ services:
       - key: AUTO_CREATE_SANDBOX_TENANT
         value: "1"
       - key: MODEL_FALLBACK
-        value: "1"
+        value: "0"
       - key: OPENAI_MODEL
         value: gpt-4.1-mini
       - key: VOICE_ENABLED
-        value: "1"
+        value: "0"
       - key: WHATSAPP_ENABLED
-        value: "1"
+        value: "0"
       - key: PUBLIC_BASE_URL
         value: https://dellivery-ndr-rescue-1trh.onrender.com
       - key: PROVIDER_CHECK_ON_START
-        value: "1"
+        value: "0"
