@@ -2,25 +2,27 @@
 import base64
 import json
 import os
+import urllib.error
 import urllib.request
-
-import model_intent
-
 
 def run():
     if os.environ.get("PROVIDER_CHECK_ON_START") != "1":
         return
-    if os.environ.get("OPENAI_API_KEY"):
-        with_mode = os.environ.get("MODEL_FALLBACK")
+    key = os.environ.get("OPENAI_API_KEY")
+    if key:
+        payload = {"model": os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
+                   "store": False, "input": "Reply with OK.", "max_output_tokens": 16}
+        request = urllib.request.Request("https://api.openai.com/v1/responses",
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
         try:
-            os.environ["MODEL_FALLBACK"] = "1"
-            result = model_intent.classify("Please pay online")
-            print("Provider check OpenAI:", "passed" if result == "prepaid" else "failed", flush=True)
-        finally:
-            if with_mode is None:
-                os.environ.pop("MODEL_FALLBACK", None)
-            else:
-                os.environ["MODEL_FALLBACK"] = with_mode
+            with urllib.request.urlopen(request, timeout=20) as response:
+                response.read()
+            print("Provider check OpenAI: passed", flush=True)
+        except urllib.error.HTTPError as exc:
+            print("Provider check OpenAI: HTTP", exc.code, flush=True)
+        except OSError:
+            print("Provider check OpenAI: connection failed", flush=True)
     else:
         print("Provider check OpenAI: not configured", flush=True)
     sid = os.environ.get("TWILIO_ACCOUNT_SID")
@@ -36,5 +38,7 @@ def run():
         with urllib.request.urlopen(request, timeout=15) as response:
             account = json.load(response)
         print("Provider check Twilio account:", "passed" if account.get("sid") == sid else "failed", flush=True)
+    except urllib.error.HTTPError as exc:
+        print("Provider check Twilio account: HTTP", exc.code, flush=True)
     except (OSError, ValueError):
         print("Provider check Twilio account: failed", flush=True)
