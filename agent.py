@@ -20,11 +20,29 @@ def language(text, previous="en"):
         return "ta"
     if re.search(r"[\u0900-\u097f]", text):
         return "hi"
+    if re.fullmatch(r"\s*(yes[, .!]*|yes[, .!]+correct|yes please|correct|confirm|confirmed|ok|okay)[,.! ]*", text, re.I):
+        return previous
     if re.search(r"\b(haan|han|nahi|kal|parso|subah|shaam|mujhe|chahiye|galat|bhej|kar|hoon|paas|karo|do|ghar|mein|le lunga)\b", text, re.I):
         return "hinglish"
     if re.search(r"\b(yes|tomorrow|please|address|cancel|ordered|payment|deliver|return|correct|online)\b", text, re.I):
         return "en"
     return previous
+
+
+DETAILS = {
+    "en": {"morning": "morning", "afternoon": "afternoon", "evening": "evening",
+           "prepaid": "prepaid payment link", "rto": "return to sender", "pending": "Your request is pending confirmation from the delivery system. Our team will follow up.",
+           "verify": "We could not verify the pincode yet. Please try again."},
+    "hi": {"morning": "सुबह", "afternoon": "दोपहर", "evening": "शाम",
+           "prepaid": "ऑनलाइन भुगतान लिंक", "rto": "ऑर्डर वापस भेजना", "pending": "आपका अनुरोध पुष्टि की प्रतीक्षा में है। हमारी टीम संपर्क करेगी।",
+           "verify": "पिनकोड की पुष्टि नहीं हो सकी। कृपया फिर कोशिश करें।"},
+    "hinglish": {"morning": "subah", "afternoon": "dopahar", "evening": "shaam",
+           "prepaid": "online payment link", "rto": "order return karna", "pending": "Aapki request confirmation ke liye pending hai. Hamari team follow up karegi.",
+           "verify": "Pincode verify nahi ho paya. Please phir try karein."},
+    "ta": {"morning": "காலை", "afternoon": "மதியம்", "evening": "மாலை",
+           "prepaid": "ஆன்லைன் கட்டண இணைப்பு", "rto": "ஆர்டரைத் திருப்பி அனுப்புதல்", "pending": "உங்கள் கோரிக்கை உறுதிக்காகக் காத்திருக்கிறது. எங்கள் குழு தொடர்புகொள்ளும்.",
+           "verify": "அஞ்சல் குறியீட்டை உறுதிப்படுத்த முடியவில்லை. மீண்டும் முயலவும்."},
+}
 
 
 def has(text, pattern):

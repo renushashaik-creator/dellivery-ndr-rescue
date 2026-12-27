@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from agent import WORDS, initial, interpret, today
+from agent import WORDS, DETAILS, initial, interpret, today
 from tms import TMS
 
 ROOT = Path(__file__).resolve().parent
@@ -290,6 +290,13 @@ def message(sid, text):
         w = WORDS[lang]
         normalized = re.sub(r"\s+", " ", re.sub(r"[,।.!]+", " ", text).strip())
         confirm = re.fullmatch(r"yes|yes correct|yes please|correct|confirm|confirmed|ok|okay|haan|han|haan sahi hai|haan karo|sahi hai|हाँ|हां|हाँ सही है|जी हाँ|ஆம்|ஆம் சரி|சரி", normalized, re.I)
+        if not confirm:
+            s.pop("proposal", None)
+        if s.get("intent") and action != "opt_out":
+            save(s)
+            reply = DETAILS[lang]["pending"]
+            event(sid, "agent", reply)
+            return {"messages": [{"text": reply}]}
         if action == "opt_out" and s["status"] != "opted_out":
             # Local suppression takes effect even if the TMS is temporarily unavailable.
             with db() as c:
@@ -316,7 +323,7 @@ def message(sid, text):
                     write(s, action, payload)
                     replies = [{"text": w[4]}]
                 except Exception:
-                    replies = [{"text": "Your request is pending confirmation from the delivery system. Our team will follow up."}]
+                    replies = [{"text": DETAILS[lang]["pending"]}]
             elif action in ("reattempt", "address_update", "prepaid", "rto"):
                 allowed = s.get("policy", {}).get("allowed_actions", ["reattempt", "address_update", "prepaid", "rto"])
                 if action not in allowed:
@@ -337,14 +344,14 @@ def message(sid, text):
                             event(sid, "agent", replies[0]["text"])
                             return {"messages": replies}
                     except Exception:
-                        replies = [{"text": "We could not verify the pincode yet. Please try again."}]
+                        replies = [{"text": DETAILS[lang]["verify"]}]
                         save(s)
                         event(sid, "agent", replies[0]["text"])
                         return {"messages": replies}
                 s["proposal"] = {"action": action, "payload": payload}
-                detail = (payload["date"] + " " + payload["slot"] if action == "reattempt"
+                detail = (payload["date"] + " " + DETAILS[lang][payload["slot"]] if action == "reattempt"
                           else f'{payload["line1"]}, {payload["landmark"]}, {payload["pincode"]}' if action == "address_update"
-                          else "prepaid payment link" if action == "prepaid" else "return to sender")
+                          else DETAILS[lang][action])
                 replies = [{"text": f"{w[3]}: {detail}?"}]
             else:
                 replies = [{"text": w[8]}]

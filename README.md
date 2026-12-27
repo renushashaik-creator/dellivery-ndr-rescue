@@ -85,6 +85,8 @@ Brand overrides in `brands.json` are keyed by the TMS brand name. Supported sett
 
 ## Tests and evaluation
 
+See the [test coverage matrix](docs/testing.md) for HTTP hook scenarios and live sandbox commands.
+
 Run `python -m unittest discover -s tests -v`. To evaluate the supplied pack, run `python evaluate.py /path/to/sample_conversations.jsonl`. The harness scores action classification across the provided turns.
 
 The harness also compares address fields and re-attempt dates and slots. The supplied pack scored 300/300 on structured outcomes after tuning. This is a development-set result.
