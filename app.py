@@ -1,0 +1,451 @@
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+import urllib.request
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+from agent import WORDS, initial, interpret
+from tms import TMS
+
+ROOT = Path(__file__).resolve().parent
+DB = os.environ.get("DB_PATH", str(ROOT / "pilot.sqlite3"))
+LOCK = threading.RLock()
+KEYS = {}
+BASE = os.environ.get("TMS_BASE", "https://d2fx6o52qv8n2b.cloudfront.net")
+POLICY_FILE = os.environ.get("BRAND_CONFIG", str(ROOT / "brands.json"))
+
+
+def policy(brand):
+    try:
+        config = json.loads(Path(POLICY_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    return {**config.get("default", {}), **config.get("brands", {}).get(brand, {})}
+
+
+@contextmanager
+def db():
+    c = sqlite3.connect(DB, timeout=30)
+    c.row_factory = sqlite3.Row
+    try:
+        with c:
+            yield c
+    finally:
+        c.close()
+
+
+def init():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, awb TEXT, ndr TEXT,
+          tenant TEXT, state TEXT, created REAL, updated REAL);
+        CREATE UNIQUE INDEX IF NOT EXISTS session_ndr ON sessions(tenant,ndr);
+        CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session TEXT,
+          kind TEXT, text TEXT, at REAL);
+        CREATE TABLE IF NOT EXISTS opted(tenant TEXT, awb TEXT, PRIMARY KEY(tenant,awb));
+        CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, session TEXT, phone TEXT,
+          text TEXT, due REAL, attempts INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS channel_contacts(session TEXT PRIMARY KEY, phone TEXT);
+        """)
+
+
+def masked(s):
+    s = re.sub(r"\b(?:\+?91[- ]?)?\d{10}\b", "[phone]", str(s))
+    if re.search(r"\b[1-9]\d{5}\b|\b(flat|house|address|apartment|landmark)\b|पता|முகவரி", s, re.I):
+        return "[address details shared]"
+    return s[:2000]
+
+
+def tenant(key):
+    return hashlib.sha256(key.encode()).hexdigest()[:24]
+
+def contact_id(e):
+    phone = e.get("customer", {}).get("phone", "")
+    return "contact:" + hashlib.sha256(str(phone).encode()).hexdigest() if phone else e["awb"]
+
+def enqueue(s, phone, text, suffix):
+    if not os.environ.get("CHAT_DELIVERY_URL") or not os.environ.get("PUBLIC_BASE_URL"):
+        return
+    with db() as c:
+        if phone:
+            c.execute("INSERT OR REPLACE INTO channel_contacts VALUES(?,?)", (s["id"], phone))
+        else:
+            row = c.execute("SELECT phone FROM channel_contacts WHERE session=?", (s["id"],)).fetchone()
+            phone = row["phone"] if row else None
+        if not phone:
+            return
+        c.execute("INSERT OR IGNORE INTO outbox(id,session,phone,text,due) VALUES(?,?,?,?,?)",
+                  (s["id"] + ":" + suffix, s["id"], phone, text, time.time()))
+
+def suppressed(s):
+    with db() as c:
+        return bool(c.execute("SELECT 1 FROM opted WHERE tenant=? AND awb IN (?,?)",
+                              (s["tenant"], s["awb"], s.get("contact", s["awb"]))).fetchone())
+
+def event(sid, kind, text=""):
+    with db() as c:
+        c.execute("INSERT INTO events(session,kind,text,at) VALUES(?,?,?,?)",
+                  (sid, kind, masked(text), time.time()))
+
+
+def save(s):
+    with db() as c:
+        c.execute("UPDATE sessions SET state=?,updated=? WHERE id=?",
+                  (json.dumps(s, ensure_ascii=False), time.time(), s["id"]))
+
+
+def load(sid):
+    with db() as c:
+        row = c.execute("SELECT state FROM sessions WHERE id=?", (sid,)).fetchone()
+    if not row:
+        raise ValueError("Conversation not found")
+    return json.loads(row["state"])
+
+
+def start(event_data, key):
+    tid = tenant(key)
+    KEYS[tid] = key
+    with LOCK:
+        with db() as c:
+            row = c.execute("SELECT state FROM sessions WHERE tenant=? AND ndr=?",
+                            (tid, event_data["ndr_id"])).fetchone()
+            opted = c.execute("SELECT 1 FROM opted WHERE tenant=? AND awb IN (?,?)",
+                              (tid, event_data["awb"], contact_id(event_data))).fetchone()
+        if row:
+            existing = json.loads(row["state"])
+            if existing["status"] == "open" and not existing.get("replied"):
+                return existing, [{"text": initial(existing["reason"], existing["lang"],
+                                                  existing.get("policy", {}).get("tone", "polite"))}]
+            return existing, []
+        lang = event_data.get("customer", {}).get("preferred_language") or "en"
+        lang = {"hi": "hi", "ta": "ta", "hinglish": "hinglish"}.get(lang, "en")
+        rules = policy(event_data.get("brand", ""))
+        if lang not in rules.get("languages", ["en", "hi", "hinglish", "ta"]):
+            lang = "en"
+        s = {"id": uuid.uuid4().hex, "awb": event_data["awb"], "ndr": event_data["ndr_id"],
+             "tenant": tid, "brand": event_data.get("brand", ""), "reason": event_data["reason_code"],
+             "lang": lang, "status": "opted_out" if opted else "open", "created": time.time(),
+             "city": event_data.get("address", {}).get("city", ""), "reminded": False,
+             "contact": contact_id(event_data), "policy": rules}
+        with db() as c:
+            c.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)",
+                      (s["id"], s["awb"], s["ndr"], tid, json.dumps(s), time.time(), time.time()))
+        event(s["id"], "ndr_received", s["reason"])
+        if opted:
+            return s, []
+        msg = initial(s["reason"], lang, rules.get("tone", "polite"))
+        event(s["id"], "agent", msg)
+        enqueue(s, event_data.get("customer", {}).get("phone"), msg, "initial")
+        return s, [{"text": msg}]
+
+
+def write(s, action, payload):
+    key = KEYS.get(s["tenant"])
+    if not key:
+        raise RuntimeError("TMS key unavailable for this session")
+    tms = TMS(key, BASE)
+    route = {"reattempt": "reattempt", "address_update": "address", "prepaid": "payment-mode",
+             "rto": "rto", "opt_out": "opt-out"}[action]
+    # Persist the intent before sending. Reuse the same key and payload after a lost response.
+    intent = s.get("intent")
+    if intent:
+        action, payload, route = intent["action"], intent["payload"], intent["route"]
+    else:
+        idem = hashlib.sha256((s["tenant"] + ":" + s["ndr"] + ":" + route).encode()).hexdigest()
+        intent = {"action": action, "payload": payload, "route": route, "key": idem}
+        s["intent"] = intent
+        save(s)
+        event(s["id"], "write_pending", action)
+    try:
+        result = tms.write(s["awb"], route, payload, intent["key"])
+    except Exception:
+        event(s["id"], "write_deferred", action)
+        raise
+    s.pop("intent", None)
+    s.pop("proposal", None)
+    s["status"] = "opted_out" if action == "opt_out" else "resolved"
+    s["outcome"] = action
+    s["resolved"] = time.time()
+    if action == "opt_out":
+        with db() as c:
+            c.execute("INSERT OR IGNORE INTO opted VALUES(?,?)", (s["tenant"], s["awb"]))
+    save(s)
+    event(s["id"], "tms_written", action)
+    return result
+
+
+def message(sid, text):
+    with LOCK:
+        s = load(sid)
+        if suppressed(s):
+            return {"messages": []}
+        with db() as c:
+            c.execute("DELETE FROM channel_contacts WHERE session=?", (sid,))
+            c.execute("DELETE FROM outbox WHERE session=?", (sid,))
+        event(sid, "customer", text)
+        s["replied"] = True
+        old_lang = s["lang"]
+        action, payload, reply = interpret(text, s)
+        if action != "opt_out" and s["lang"] not in s.get("policy", {}).get("languages", ["en", "hi", "hinglish", "ta"]):
+            s["lang"] = old_lang
+            s["status"] = "needs_ops"
+            save(s)
+            event(sid, "handoff", "Language requires operator")
+            reply = WORDS[old_lang][8]
+            event(sid, "agent", reply)
+            return {"messages": [{"text": reply}]}
+        lang = s["lang"]
+        w = WORDS[lang]
+        normalized = re.sub(r"\s+", " ", re.sub(r"[,।.!]+", " ", text).strip())
+        confirm = re.fullmatch(r"yes|yes correct|yes please|correct|confirm|confirmed|ok|okay|haan|han|haan sahi hai|haan karo|sahi hai|हाँ|हां|हाँ सही है|जी हाँ|ஆம்|ஆம் சரி|சரி", normalized, re.I)
+        if action == "opt_out" and s["status"] != "opted_out":
+            # Local suppression takes effect even if the TMS is temporarily unavailable.
+            with db() as c:
+                c.execute("INSERT OR IGNORE INTO opted VALUES(?,?)", (s["tenant"], s["awb"]))
+                c.execute("INSERT OR IGNORE INTO opted VALUES(?,?)", (s["tenant"], s["contact"]))
+            s.pop("intent", None)
+            try:
+                write(s, action, payload)
+            except Exception:
+                s["status"] = "opted_out"
+                save(s)
+            replies = [{"text": w[7]}]
+        elif s["status"] != "open":
+            return {"messages": []}
+        elif action == "close_politely":
+            s["status"] = "closed"
+            replies = [{"text": reply}]
+        elif action in ("no_promise", "redirect", "incomplete") and not (confirm and s.get("proposal")):
+            replies = [{"text": reply}]
+        else:
+            if confirm and s.get("proposal"):
+                action, payload = s["proposal"]["action"], s["proposal"]["payload"]
+                try:
+                    write(s, action, payload)
+                    replies = [{"text": w[4]}]
+                except Exception:
+                    replies = [{"text": "Your request is pending confirmation from the delivery system. Our team will follow up."}]
+            elif action in ("reattempt", "address_update", "prepaid", "rto"):
+                allowed = s.get("policy", {}).get("allowed_actions", ["reattempt", "address_update", "prepaid", "rto"])
+                if action not in allowed:
+                    s["status"] = "needs_ops"
+                    replies = [{"text": "Our delivery team will review this request."}]
+                    save(s)
+                    event(sid, "handoff", "Action requires operator approval")
+                    event(sid, "agent", replies[0]["text"])
+                    return {"messages": replies}
+                if action == "address_update":
+                    payload["city"] = s["city"]
+                    try:
+                        key = KEYS[s["tenant"]]
+                        service = TMS(key, BASE).request("/v1/pincodes/" + payload["pincode"])
+                        if not service.get("serviceable", False):
+                            replies = [{"text": w[9]}]
+                            save(s)
+                            event(sid, "agent", replies[0]["text"])
+                            return {"messages": replies}
+                    except Exception:
+                        replies = [{"text": "We could not verify the pincode yet. Please try again."}]
+                        save(s)
+                        event(sid, "agent", replies[0]["text"])
+                        return {"messages": replies}
+                s["proposal"] = {"action": action, "payload": payload}
+                detail = (payload["date"] + " " + payload["slot"] if action == "reattempt"
+                          else f'{payload["line1"]}, {payload["landmark"]}, {payload["pincode"]}' if action == "address_update"
+                          else "prepaid payment link" if action == "prepaid" else "return to sender")
+                replies = [{"text": f"{w[3]}: {detail}?"}]
+            else:
+                replies = [{"text": w[8]}]
+        save(s)
+        for r in replies:
+            event(sid, "agent", r["text"])
+        return {"messages": replies}
+
+
+def maintenance():
+    key = os.environ.get("TMS_API_KEY")
+    if key:
+        KEYS[tenant(key)] = key
+    while True:
+        try:
+            with db() as c:
+                rows = c.execute("SELECT state FROM sessions").fetchall()
+            for row in rows:
+                with LOCK:
+                    s = load(json.loads(row["state"])["id"])
+                    if s.get("intent") and s["tenant"] in KEYS:
+                        i = s["intent"]
+                        try:
+                            write(s, i["action"], i["payload"])
+                        except Exception:
+                            continue
+                    if s["status"] == "open" and not s.get("reminded") and not s.get("replied") and time.time() - s["created"] > 3600:
+                        s["reminded"] = True
+                        save(s)
+                        event(s["id"], "agent", WORDS[s["lang"]][9])
+                        enqueue(s, None, WORDS[s["lang"]][9], "reminder")
+                    if s["status"] == "open" and s.get("reminded") and time.time() - s["created"] > 7200:
+                        s["status"] = "needs_ops"
+                        save(s)
+                        event(s["id"], "handoff", "No reply after reminder")
+        except Exception:
+            pass
+        time.sleep(60)
+
+
+def poll():
+    key = os.environ.get("TMS_API_KEY")
+    if not key:
+        return
+    while True:
+        try:
+            for e in TMS(key, BASE).events():
+                start(e, key)
+        except Exception:
+            pass
+        time.sleep(60)
+
+
+def deliver():
+    """Optional provider bridge. A stable delivery ID permits provider-side deduplication."""
+    url = os.environ.get("CHAT_DELIVERY_URL")
+    base = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+    if not url or not base:
+        return
+    while True:
+        with db() as c:
+            jobs = c.execute("SELECT * FROM outbox WHERE due<=? ORDER BY due LIMIT 20", (time.time(),)).fetchall()
+        for job in jobs:
+            with LOCK:
+                s = load(job["session"])
+                if suppressed(s) or s["status"] != "open" or s.get("replied") and job["id"].endswith(":initial"):
+                    with db() as c:
+                        c.execute("DELETE FROM outbox WHERE id=?", (job["id"],))
+                        c.execute("DELETE FROM channel_contacts WHERE session=?", (s["id"],))
+                    continue
+                body = json.dumps({"delivery_id": job["id"], "phone": job["phone"],
+                    "text": job["text"], "chat_url": base + "/chat/" + s["id"]}).encode()
+                req = urllib.request.Request(url, data=body, headers={
+                    "Content-Type": "application/json", "Idempotency-Key": job["id"]})
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as res:
+                        res.read()
+                    with db() as c:
+                        c.execute("DELETE FROM outbox WHERE id=?", (job["id"],))
+                    event(s["id"], "channel_accepted", "Chat invitation accepted by provider")
+                except OSError:
+                    with db() as c:
+                        c.execute("UPDATE outbox SET attempts=attempts+1,due=? WHERE id=?",
+                                  (time.time() + min(3600, 30 * 2**min(job["attempts"], 7)), job["id"]))
+        time.sleep(5)
+
+
+def listing():
+    with db() as c:
+        rows = c.execute("SELECT state FROM sessions ORDER BY created DESC").fetchall()
+    return [json.loads(r["state"]) for r in rows]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, data, content="application/json; charset=utf-8"):
+        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/":
+            return self.send(200, (ROOT / "static/index.html").read_bytes(), "text/html; charset=utf-8")
+        if re.fullmatch(r"/chat/[a-f0-9]{32}", path):
+            return self.send(200, (ROOT / "static/chat.html").read_bytes(), "text/html; charset=utf-8")
+        m = re.fullmatch(r"/api/chat/([a-f0-9]{32})", path)
+        if m:
+            try:
+                s = load(m[1])
+                with db() as c:
+                    messages = [dict(r) for r in c.execute(
+                        "SELECT kind,text,at FROM events WHERE session=? AND kind IN ('agent','customer','operator') ORDER BY id", (m[1],))]
+                return self.send(200, {"status": s["status"], "messages": messages})
+            except ValueError:
+                return self.send(404, {"error": "Not found"})
+        if path == "/api/shipments":
+            items = listing()
+            rescued = sum(s.get("outcome") in ("reattempt", "address_update", "prepaid") for s in items)
+            cost = sum(float(s.get("policy", {}).get("cost_per_contact_inr", 0.5)) for s in items if s["status"] != "opted_out")
+            return self.send(200, {"estimated_cost_per_rescue": round(cost / rescued, 2) if rescued else None,
+                "shipments": [{k: s.get(k) for k in ("id","awb","brand","reason","status","lang","outcome","created","resolved")} for s in items]})
+        m = re.fullmatch(r"/api/conversations/([a-f0-9]+)", path)
+        if m:
+            try:
+                s = load(m[1])
+                with db() as c:
+                    events = [dict(r) for r in c.execute("SELECT kind,text,at FROM events WHERE session=? ORDER BY id", (m[1],))]
+                return self.send(200, {"shipment": {k:s.get(k) for k in ("id","awb","brand","reason","status","outcome")}, "events": events})
+            except ValueError:
+                return self.send(404, {"error": "Not found"})
+        return self.send(404, {"error": "Not found"})
+
+    def do_POST(self):
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            if n > 16384:
+                return self.send(413, {"error": "Request too large"})
+            data = json.loads(self.rfile.read(n) or b"{}")
+            path = urlparse(self.path).path
+            m = re.fullmatch(r"/api/chat/([a-f0-9]{32})", path)
+            if m:
+                return self.send(200, message(m[1], str(data["text"])))
+            if path == "/api/eval/conversations" and os.environ.get("ENABLE_EVAL") == "1":
+                key, awb = data["tms_api_key"], data["awb"]
+                e = TMS(key, BASE).event(awb)
+                s, msgs = start(e, key)
+                return self.send(200, {"conversation_id": s["id"], "messages": msgs})
+            m = re.fullmatch(r"/api/eval/conversations/([a-f0-9]+)/messages", path)
+            if m and os.environ.get("ENABLE_EVAL") == "1":
+                return self.send(200, message(m[1], str(data["text"])))
+            m = re.fullmatch(r"/api/conversations/([a-f0-9]+)/(messages|takeover|release|operator)", path)
+            if m:
+                sid, op = m.groups()
+                if op == "messages":
+                    return self.send(200, message(sid, str(data["text"])))
+                with LOCK:
+                    s = load(sid)
+                    if op == "takeover":
+                        s["status"] = "human"
+                        event(sid, "handoff", "Human takeover")
+                    elif op == "release" and s["status"] == "human":
+                        s["status"] = "open"
+                        event(sid, "handoff", "Returned to agent")
+                    elif op == "operator" and s["status"] == "human":
+                        event(sid, "operator", str(data["text"]))
+                    save(s)
+                return self.send(200, {"ok": True})
+            return self.send(404, {"error": "Not found"})
+        except (KeyError, ValueError, TypeError):
+            return self.send(400, {"error": "Invalid request"})
+        except Exception:
+            return self.send(503, {"error": "Service temporarily unavailable"})
+
+
+if __name__ == "__main__":
+    init()
+    threading.Thread(target=maintenance, daemon=True).start()
+    threading.Thread(target=poll, daemon=True).start()
+    threading.Thread(target=deliver, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
+    print("Dellivery pilot listening", server.server_port, flush=True)
+    server.serve_forever()

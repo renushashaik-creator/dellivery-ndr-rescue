@@ -1,0 +1,9 @@
+{
+  "default": {
+    "tone": "polite",
+    "languages": ["en", "hi", "hinglish", "ta"],
+    "allowed_actions": ["reattempt", "address_update", "prepaid", "rto"],
+    "cost_per_contact_inr": 0.5
+  },
+  "brands": {}
+}

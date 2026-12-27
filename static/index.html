@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dellivery · NDR desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#20303a;font:15px system-ui,sans-serif}header{background:#142d36;color:white;padding:22px 5%;display:flex;align-items:center;justify-content:space-between}header b{font-size:23px;letter-spacing:-1px}header span{color:#9cddc5;font-size:13px}main{max-width:1450px;margin:auto;padding:28px 5%}h1{font-size:32px;letter-spacing:-1.5px;margin:0 0 5px}h2{font-size:19px;margin:0 0 14px}p{margin:5px 0;color:#60747e}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:24px 0}.card,.panel{background:white;border:1px solid #dce5e8;border-radius:13px}.card{padding:18px}.card small{color:#60747e}.card strong{display:block;font-size:29px;margin-top:7px}.layout{display:grid;grid-template-columns:minmax(360px,1fr) minmax(330px, .9fr);gap:16px}.panel{padding:18px;min-width:0}.filters{display:flex;gap:8px;margin:12px 0}input,select,button{font:inherit;border:1px solid #cad8dd;border-radius:8px;padding:9px;background:white;color:inherit}input{min-width:0;flex:1}button{cursor:pointer}button.primary{background:#126849;color:white;border-color:#126849}table{border-collapse:collapse;width:100%;font-size:13px}td,th{text-align:left;padding:12px 5px;border-bottom:1px solid #e5ecee}th{color:#657982;font-weight:500}tbody tr{cursor:pointer}tbody tr:hover,tbody tr.active{background:#eaf5f0}.pill{border-radius:20px;background:#e4f2eb;color:#176749;padding:4px 9px;font-size:12px}.scroll{max-height:610px;overflow:auto}.chat{height:390px;overflow:auto;background:#f3f7f6;padding:12px;border-radius:9px;margin:12px 0}.bubble{max-width:92%;background:white;border:1px solid #dce5e8;border-radius:10px;padding:9px 12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}.bubble.customer{margin-left:auto;background:#dff2e7}.bubble small{display:block;color:#657982;font-size:11px;margin-bottom:3px}.actions{display:flex;gap:8px;flex-wrap:wrap}.compose{display:flex;gap:7px;margin-top:10px}.muted{font-size:13px;color:#657982}.empty{padding:30px;text-align:center;color:#657982}@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style></head><body>
+<header><b>Dellivery / NDR desk</b><span>● Live pilot console</span></header>
+<main><h1>Delivery recovery</h1><p>Monitor customer conversations and resolve failed deliveries.</p>
+<section class="metrics" id="metrics"></section><p id="cost" class="muted"></p>
+<div class="layout"><section class="panel"><h2>Shipments</h2>
+<div class="filters"><input id="search" placeholder="Search AWB or brand"><select id="status"><option value="">All statuses</option><option>open</option><option>resolved</option><option>human</option><option>needs_ops</option><option>closed</option><option>opted_out</option></select></div>
+<div class="scroll"><table><thead><tr><th>Shipment</th><th>Reason</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section class="panel"><h2 id="title">Conversation</h2><div id="detail" class="muted">Select a shipment to view its timeline.</div>
+<div class="chat" id="chat"><div class="empty">No conversation selected</div></div>
+<div class="actions"><button id="take">Take over</button><button id="release">Return to agent</button><a id="chatLink" target="_blank" rel="noopener">Open customer chat</a></div>
+<div class="compose"><input id="input" placeholder="Customer message (pilot)"><button class="primary" id="send">Send</button></div>
+<div class="compose"><input id="operator" placeholder="Operator message"><button id="opSend">Send as operator</button></div><p id="error" role="status"></p>
+</section></div></main>
+<script>
+const el=id=>document.getElementById(id);let items=[],selected=null;
+async function api(path,body){let r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
+function node(tag,txt,cls){let n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n}
+function render(){let q=el('search').value.toLowerCase(),s=el('status').value;let rows=el('rows');rows.replaceChildren();
+for(let a of items.filter(x=>(!s||x.status===s)&&((x.awb+' '+x.brand).toLowerCase().includes(q)))){let tr=node('tr','',a.id===selected?'active':'');let a1=node('td',a.awb);a1.append(node('div',a.brand,'muted'));tr.append(a1,node('td',a.reason.replaceAll('_',' ').toLowerCase()),node('td',a.status,'pill'));tr.onclick=()=>{selected=a.id;render();detail()};rows.append(tr)}
+if(!rows.children.length){let tr=node('tr','');tr.append(node('td','No matching shipments'));rows.append(tr)}
+let resolved=items.filter(x=>x.status==='resolved'),rescued=resolved.filter(x=>['reattempt','address_update','prepaid'].includes(x.outcome)).length;
+let times=resolved.map(x=>(x.resolved-x.created)/60).sort((a,b)=>a-b);
+let median=times.length?(times[Math.floor((times.length-1)/2)]+times[Math.floor(times.length/2)])/2:0;
+el('metrics').replaceChildren(...[['Contacted',items.filter(x=>x.status!=='opted_out').length],['Resolved',resolved.length],['Rescued',items.length?(100*rescued/items.length).toFixed(1)+'%':'0%'],['Median resolve',median.toFixed(1)+' min']].map(([k,v])=>{let c=node('div','','card');c.append(node('small',k),node('strong',v));return c}));
+}
+async function detail(){if(!selected)return;let d=await api('/api/conversations/'+selected);el('chatLink').href='/chat/'+d.shipment.id;el('title').textContent=d.shipment.awb;el('detail').textContent=d.shipment.brand+' · '+d.shipment.status+' · '+(d.shipment.outcome||'awaiting outcome');let chat=el('chat'),bottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<30;chat.replaceChildren(...d.events.map(e=>{let b=node('div','', 'bubble '+e.kind);b.append(node('small',e.kind+' · '+new Date(e.at*1000).toLocaleTimeString()),node('div',e.text));return b}));if(bottom)chat.scrollTop=chat.scrollHeight}
+async function refresh(){try{let data=await api('/api/shipments');items=data.shipments;el('cost').textContent=data.estimated_cost_per_rescue==null?'Estimated cost per rescue —':('Estimated cost per rescue ₹'+data.estimated_cost_per_rescue.toFixed(2));render();await detail()}catch(e){el('error').textContent=e.message}}
+async function act(op,input){if(!selected)return;try{let text=input?el(input).value:'';if(input&&!text.trim())return;await api('/api/conversations/'+selected+'/'+op,{text});if(input)el(input).value='';el('error').textContent='';await refresh()}catch(e){el('error').textContent=e.message}}
+el('take').onclick=()=>act('takeover');el('release').onclick=()=>act('release');el('send').onclick=()=>act('messages','input');el('opSend').onclick=()=>act('operator','operator');el('search').oninput=render;el('status').onchange=render;refresh();setInterval(refresh,5000);
+</script></body></html>
