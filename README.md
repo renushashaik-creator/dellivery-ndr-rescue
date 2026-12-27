@@ -4,6 +4,8 @@ A single-process Python pilot for delivery recovery. It polls the TMS, opens a m
 
 See [architecture](ARCHITECTURE.md), [discovery](docs/discovery.md), [deployment](docs/deployment.md) and the [AI usage log](docs/ai-usage.md).
 
+See [contributing](CONTRIBUTING.md) for branch conventions and integration checks.
+
 ## Quick demo
 
 With Python 3.12 or newer and internet access, run `python demo.py`. It creates a fresh sandbox tenant and opens a temporary local pilot database. The terminal prints the ops console and a customer chat URL. Press Ctrl+C to stop it. The demo disables outbound voice, messaging and model calls.
