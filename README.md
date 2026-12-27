@@ -6,6 +6,8 @@ See [architecture](ARCHITECTURE.md), [discovery](docs/discovery.md), [deployment
 
 See [contributing](CONTRIBUTING.md) for branch conventions and integration checks.
 
+For focused brand, integration and conversation checks, see [module verification](docs/module-verification.md) or run `python verify_modules.py`.
+
 ## Quick demo
 
 With Python 3.12 or newer and internet access, run `python demo.py`. It creates a fresh sandbox tenant and opens a temporary local pilot database. The terminal prints the ops console and a customer chat URL. Press Ctrl+C to stop it. The demo disables outbound voice, messaging and model calls.

@@ -5,5 +5,19 @@
     "allowed_actions": ["reattempt", "address_update", "prepaid", "rto"],
     "cost_per_contact_inr": 0.5
   },
-  "brands": {}
+  "brands": {
+    "Demo Retail": {
+      "tone": "concise",
+      "languages": ["en", "hi", "hinglish", "ta"],
+      "allowed_actions": ["reattempt", "address_update", "rto"],
+      "cost_per_contact_inr": 0.5
+    },
+    "Demo Prepaid": {
+      "tone": "polite",
+      "languages": ["en", "hi"],
+      "allowed_actions": ["prepaid", "rto"],
+      "cost_per_contact_inr": 0.75,
+      "voice_enabled": false
+    }
+  }
 }
